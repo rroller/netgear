@@ -251,8 +251,26 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
             _LOGGER.debug("Failed to read current state", exc_info=exception)
             raise UpdateFailed() from exception
 
+        self._async_sync_device_firmware()
         self._async_notify_firmware_update()
         return self._state
+
+    @callback
+    def _async_sync_device_firmware(self) -> None:
+        """Keep the device-info firmware version current after an AP upgrade."""
+        version = self._state.firmware_version
+        if not version or not version.strip():
+            return
+        registry = dr.async_get(self.hass)
+        if hasattr(registry, "async_get_device_by_identifier"):
+            device = registry.async_get_device_by_identifier(
+                (DOMAIN, self.get_mac()), self._entry_id
+            )
+        else:
+            device = registry.async_get_device(identifiers={(DOMAIN, self.get_mac())})
+        # First refresh happens before the platforms register their device.
+        if device is not None and device.sw_version != version:
+            registry.async_update_device(device.id, sw_version=version)
 
     @callback
     def _async_notify_firmware_update(self) -> None:
