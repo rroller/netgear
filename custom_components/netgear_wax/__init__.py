@@ -225,7 +225,7 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
                 or time.monotonic() - self._firmware_last_checked >= 21600
             )
 
-            if check_firmware:
+            if check_firmware and not self.client.firmware_install_in_progress:
                 await self.client.check_for_firmware_updates()
                 self._firmware_last_checked = time.monotonic()
         except Exception as exception:
@@ -275,7 +275,7 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
             f"{target} is available for **{device}**. "
             f"Installed version: **{self._state.firmware_version}**. "
             f"[Open the access point web interface](https://{self._address}:{self._port}) "
-            "to review and install the update.",
+            "or [Home Assistant Updates](/config/updates) to review and install the update.",
             title=f"Netgear firmware update: {device}",
             notification_id=notification_id,
         )

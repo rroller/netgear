@@ -842,7 +842,7 @@ async def test_firmware_update_entity_reports_wax610_upgrade(coordinator, client
     assert entity.device_class == UpdateDeviceClass.FIRMWARE
     assert entity.unique_id == "test-mac_firmware"
     assert entity.should_poll is False
-    assert UpdateEntityFeature.INSTALL not in entity.supported_features
+    assert UpdateEntityFeature.INSTALL in entity.supported_features
     assert legacy.state == 1
 
     # A later incomplete state response must not erase a known update version.
@@ -934,3 +934,157 @@ async def test_firmware_bell_notification_without_version_and_unknown_state(coor
     await coordinator._async_update_data()
     notification_id = f"{DOMAIN}_firmware_test-entry"
     assert "A firmware update" in notifications[notification_id]["message"]
+
+
+async def test_install_firmware_uses_upgrade_command_and_verifies_reboot(client):
+    """Match the AP web UI's download/flash sequence and verify installed firmware."""
+    available = state_response({"ImageAvailable": "1", "ImageVersion": "V15.0.0.18"}, version="V12.8.0.7")
+    client._session.post.side_effect = [
+        response(available), response({"status": 0}),
+        response({"status": 0, "percent": "20"}),
+        response({"status": 0, "percent": "100"}), response(available),
+        response({"status": 0, "percent": "50"}), response(available),
+        response({"status": 0, "percent": "100"}), aiohttp.ClientConnectionError("rebooting"),
+        response(state_response({"ImageAvailable": "0"}, version="V15.0.0.18")),
+    ]
+    with patch("custom_components.netgear_wax.client_wax.FIRMWARE_PROGRESS_INTERVAL", 0):
+        await client.async_install_firmware("15.0.0.18")
+    requests = [call.kwargs for call in client._session.post.call_args_list]
+    commands = [json.loads(call["data"]) for call in requests if call["url"].endswith("/LogFile")]
+    assert commands == [
+        {"method": 7, "fwUpgrade": 0},
+        {"method": 6, "fwPercent": 0}, {"method": 6, "fwPercent": 0},
+        {"method": 6, "fwPercent": 1}, {"method": 6, "fwPercent": 1},
+    ]
+    assert all(call["headers"] == {"security": "old-token"} for call in requests)
+    assert all(call["cookies"] == {"lhttpdsid": "old-cookie"} for call in requests)
+    assert not client.firmware_install_in_progress
+
+
+@pytest.mark.parametrize("percent", [110, 111, 112, 113, 114, 115, 101, None, "bad", True])
+async def test_install_firmware_surfaces_progress_errors_without_resending(client, percent):
+    """Progress failure codes must never repeat the firmware installation command."""
+    client._session.post.side_effect = [
+        response(state_response({"ImageAvailable": "1", "ImageVersion": "V15.0.0.18"})),
+        response({"status": 0}), response({"status": 0, "percent": percent}),
+    ]
+    with patch("custom_components.netgear_wax.client_wax.FIRMWARE_PROGRESS_INTERVAL", 0):
+        with pytest.raises(ValueError):
+            await client.async_install_firmware("15.0.0.18")
+    assert client._session.post.await_count == 3
+    assert not client.firmware_install_in_progress
+
+
+@pytest.mark.parametrize("status", [3, 4, 5, 112])
+async def test_install_firmware_rejected_by_device_is_not_retried(client, status):
+    """Download/format/flash/already-running errors from the start command propagate."""
+    client._session.post.side_effect = [
+        response(state_response({"ImageAvailable": "1", "ImageVersion": "V15.0.0.18"})),
+        response({"status": status}),
+    ]
+    with pytest.raises(ValueError, match=f"status {status}"):
+        await client.async_install_firmware("15.0.0.18")
+    assert client._session.post.await_count == 2
+
+
+async def test_install_firmware_rejects_stale_target_before_starting(client):
+    """A firmware version different from the one shown in HA must not be installed."""
+    client._session.post.return_value = response(state_response({"ImageAvailable": "1", "ImageVersion": "V16.0.0.1"}))
+    with pytest.raises(ValueError, match="version changed"):
+        await client.async_install_firmware("15.0.0.18")
+    client._session.post.assert_awaited_once()
+
+
+async def test_install_monitor_has_deadline_and_cancellation_releases_guard(client):
+    """A hung upgrade is bounded, and duplicate requests are blocked while waiting."""
+    client.async_get_state = AsyncMock(return_value=DeviceState(
+        firmware_version="12.8.0.7", firmware_update_available=True, firmware_latest_version="15.0.0.18"
+    ))
+    client.async_post = AsyncMock(return_value={"status": 0, "percent": 0})
+    with (
+        patch("custom_components.netgear_wax.client_wax.FIRMWARE_PROGRESS_INTERVAL", 0),
+        patch("custom_components.netgear_wax.client_wax.FIRMWARE_INSTALL_TIMEOUT", 0.01),
+    ):
+        with pytest.raises(ValueError, match="may still be upgrading"):
+            await client.async_install_firmware("15.0.0.18")
+    assert not client.firmware_install_in_progress
+    client.async_post.reset_mock()
+    task = asyncio.create_task(client.async_install_firmware("15.0.0.18"))
+    await asyncio.sleep(0)
+    assert client.firmware_install_in_progress
+    with pytest.raises(ValueError, match="already in progress"):
+        await client.async_install_firmware("15.0.0.18")
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not client.firmware_install_in_progress
+    client.async_post.assert_awaited_once()
+
+
+async def test_ha_install_action_calls_client_and_refreshes(coordinator):
+    """HA's native Install action must use the advertised version and refresh state."""
+    from custom_components.netgear_wax.update import NetgearFirmwareUpdate
+    from homeassistant.exceptions import HomeAssistantError
+
+    coordinator._state = DeviceState(device_name="AP", firmware_version="12.8.0.7", firmware_update_available=True, firmware_latest_version="V15.0.0.18")
+    coordinator.client.async_install_firmware = AsyncMock()
+    coordinator.async_refresh = AsyncMock()
+    entity = NetgearFirmwareUpdate(coordinator, SimpleNamespace())
+    await entity.async_install(None, False)
+    coordinator.client.async_install_firmware.assert_awaited_once_with("15.0.0.18")
+    coordinator.async_refresh.assert_awaited_once()
+    coordinator.client.async_install_firmware.side_effect = ValueError("Firmware upgrade failed")
+    with pytest.raises(HomeAssistantError, match="Firmware upgrade failed"):
+        await entity.async_install(None, False)
+    assert entity._install_task is None
+    with pytest.raises(HomeAssistantError, match="not supported"):
+        await entity.async_install("other-version", False)
+    with pytest.raises(HomeAssistantError, match="not supported"):
+        await entity.async_install(None, True)
+
+
+async def test_install_start_connection_failure_never_replays_command(client):
+    """A connection loss after submission has an uncertain outcome, not a retry."""
+    client._session.post.side_effect = [
+        response(state_response({"ImageAvailable": "1", "ImageVersion": "V15.0.0.18"})),
+        aiohttp.ClientConnectionError("connection closed"),
+    ]
+    with pytest.raises(aiohttp.ClientConnectionError):
+        await client.async_install_firmware("15.0.0.18")
+    assert client._session.post.await_count == 2
+    assert not client.firmware_install_in_progress
+
+
+async def test_background_firmware_check_is_skipped_during_install(coordinator, client):
+    """Do not trigger a firmware-server check while the device is installing."""
+    client._firmware_installing = True
+    client.check_for_firmware_updates = AsyncMock()
+    client._session.post.return_value = response(state_response())
+    await coordinator._async_update_data()
+    client.check_for_firmware_updates.assert_not_awaited()
+    assert coordinator._firmware_last_checked is None
+
+
+async def test_ha_keeps_install_in_progress_and_cancels_monitor_on_unload(coordinator):
+    """Use HA's native install wrapper and verify the in-progress state lifecycle."""
+    from custom_components.netgear_wax.update import NetgearFirmwareUpdate
+
+    coordinator._state = DeviceState(device_name="AP", firmware_version="12.8.0.7", firmware_update_available=True, firmware_latest_version="15.0.0.18")
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def install(version):
+        started.set()
+        await release.wait()
+
+    coordinator.client.async_install_firmware = AsyncMock(side_effect=install)
+    entity = NetgearFirmwareUpdate(coordinator, SimpleNamespace())
+    entity.async_write_ha_state = Mock()
+    task = asyncio.create_task(entity.async_install_with_progress(None, False))
+    await started.wait()
+    assert entity.state_attributes["in_progress"] is True
+    entity._async_cancel_install()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert entity.state_attributes["in_progress"] is False
+    assert entity._install_task is None

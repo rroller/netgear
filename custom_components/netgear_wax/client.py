@@ -86,3 +86,12 @@ class NetgearClient(abc.ABC):
     async def check_for_firmware_updates(self):
         """ check_for_firmware_updates tells the device to check for firmware updates"""
         pass
+
+    @property
+    def firmware_install_in_progress(self) -> bool:
+        """Return whether a firmware install is being monitored."""
+        return False
+
+    async def async_install_firmware(self, expected_version: str):
+        """Install the device-advertised firmware and wait for its return."""
+        raise NotImplementedError

@@ -1,5 +1,6 @@
 """Netgear API Client."""
 import json
+import asyncio
 import logging
 import time
 from copy import deepcopy
@@ -21,6 +22,8 @@ from custom_components.netgear_wax.const import STATE_REQUEST_DATA
 from custom_components.netgear_wax.utils import parse_human_string, safe_cast
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
+FIRMWARE_INSTALL_TIMEOUT = 900
+FIRMWARE_PROGRESS_INTERVAL = 5
 
 
 class NetgearWaxClient(NetgearClient):
@@ -38,6 +41,7 @@ class NetgearWaxClient(NetgearClient):
         self._internet_connectivity_check: Optional[float] = None
         self._firmware_update_available: bool | None = None
         self._firmware_latest_version: str | None = None
+        self._firmware_installing = False
 
         _LOGGER.debug("Creating client with username %s", username)
 
@@ -244,6 +248,77 @@ class NetgearWaxClient(NetgearClient):
         _LOGGER.debug("Checking for firmware updates")
         data = json.dumps({"method": 5, "upgradeCheck": 0})
         await self.async_post(data, path="/LogFile")
+
+    @property
+    def firmware_install_in_progress(self) -> bool:
+        """Prevent duplicate commands while monitoring the same access point."""
+        return self._firmware_installing
+
+    async def async_install_firmware(self, expected_version: str):
+        """Start the web UI's online upgrade and verify the installed version."""
+        if self._firmware_installing:
+            raise ValueError("A firmware installation is already in progress")
+        self._firmware_installing = True
+        try:
+            async with asyncio.timeout(FIRMWARE_INSTALL_TIMEOUT):
+                state = await self.async_get_state(check_firmware=True)
+                target = (state.firmware_latest_version or "").strip().lstrip("Vv")
+                if not state.firmware_update_available or not target:
+                    raise ValueError("The access point does not report an available firmware version")
+                if target != expected_version.strip().lstrip("Vv"):
+                    raise ValueError("The available firmware version changed; refresh before installing")
+                # Method 5 only checks. Method 7 downloads, flashes and reboots.
+                # Never retry this command on a connection error or timeout.
+                await self.async_post(json.dumps({"method": 7, "fwUpgrade": 0}), path="/LogFile")
+                await self._async_wait_for_firmware(target)
+        except TimeoutError as error:
+            raise ValueError(
+                "Timed out waiting for firmware installation. The AP may still be upgrading; "
+                "check its web interface before retrying"
+            ) from error
+        finally:
+            self._firmware_installing = False
+
+    async def _async_wait_for_firmware(self, target: str):
+        """Poll download/flash status and tolerate the AP rebooting."""
+        phase = 0  # fwPercent 0 is download, 1 is flash
+        errors = {
+            110: "Firmware upgrade failed",
+            111: "Unable to reach the firmware metadata server",
+            112: "Firmware download or upgrade is already in progress",
+            113: "Firmware download failed due to a network error",
+            114: "Firmware upgrade failed",
+            115: "Unable to download firmware from the server",
+        }
+        while True:
+            await asyncio.sleep(FIRMWARE_PROGRESS_INTERVAL)
+            disconnected = False
+            if phase < 2:
+                try:
+                    result = await self.async_post(
+                        json.dumps({"method": 6, "fwPercent": phase}), path="/LogFile"
+                    )
+                except (aiohttp.ClientError, TimeoutError):
+                    # Reboot may begin before the final progress response arrives.
+                    disconnected = True
+                else:
+                    raw = result.get("percent")
+                    if isinstance(raw, bool) or not str(raw).isdigit():
+                        raise ValueError("Invalid firmware progress response")
+                    percent = int(raw)
+                    if percent in errors:
+                        raise ValueError(errors[percent])
+                    if not 0 <= percent <= 100:
+                        raise ValueError(f"Unexpected firmware progress status {percent}")
+                    if percent == 100:
+                        phase += 1
+            if phase >= 1 or disconnected:
+                try:
+                    state = await self.async_get_state(check_firmware=True)
+                except (aiohttp.ClientError, TimeoutError, ValueError, KeyError):
+                    continue
+                if state.firmware_version.strip().lstrip("Vv") == target:
+                    return
 
     @staticmethod
     def load_wlan(ssid_index: str, wlan_id: str, vaps) -> List[Ssid]:
