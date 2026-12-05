@@ -1,5 +1,8 @@
 """Adds config flow (UI flow) for Netgear WAX access points"""
 import logging
+import ipaddress
+import re
+from typing import TYPE_CHECKING
 
 import aiohttp
 import voluptuous as vol
@@ -7,8 +10,14 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from yarl import URL
+
+if TYPE_CHECKING:
+    from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 
 from .client_wax import NetgearWaxClient
+from .client_names import normalize_mac
 from .const import (
     CONF_PASSWORD,
     CONF_USERNAME,
@@ -32,6 +41,70 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
     def __init__(self):
         """Initialize."""
         self._errors = {}
+        self._discovered_address = None
+        self._discovered_mac = None
+
+    async def async_step_dhcp(self, discovery_info: "DhcpServiceInfo"):
+        """Offer supported APs observed by Home Assistant's DHCP discovery."""
+        mac = normalize_mac(discovery_info.macaddress)
+        if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
+            return self.async_abort(reason="not_supported")
+        try:
+            ip = ipaddress.ip_address(discovery_info.ip)
+            if ip.version != 4:
+                return self.async_abort(reason="not_supported")
+            address = str(ip)
+        except ValueError:
+            return self.async_abort(reason="not_supported")
+        await self.async_set_unique_id(mac)
+        if self._async_existing_mac(mac, address):
+            return self.async_abort(reason="already_configured")
+        self._abort_if_unique_id_configured(updates={CONF_ADDRESS: address})
+
+        # Generic NETGEAR hostnames also belong to routers and switches. Verify
+        # the firmware login page before offering an AP configuration card.
+        session = async_get_clientsession(self.hass, verify_ssl=False)
+        try:
+            async with session.get(
+                URL.build(scheme="https", host=address, port=443),
+                allow_redirects=False, timeout=aiohttp.ClientTimeout(total=3),
+            ) as response:
+                response.raise_for_status()
+                if response.status != 200:
+                    return self.async_abort(reason="not_supported")
+                content = bytearray()
+                while len(content) < 32768:
+                    chunk = await response.content.read(min(4096, 32768 - len(content)))
+                    if not chunk:
+                        break
+                    content.extend(chunk)
+                    if b"</title>" in content.lower():
+                        break
+                page = content.decode("utf-8", errors="replace")
+        except (aiohttp.ClientError, TimeoutError):
+            return self.async_abort(reason="cannot_connect")
+        if not re.search(
+            r"<title>\s*NETGEAR\s+(?:WAX6(?:\d{2}|xx)[a-z]*|WAC5(?:\d{2}|xx)[a-z]*)\s*</title>",
+            page, re.IGNORECASE,
+        ):
+            return self.async_abort(reason="not_supported")
+        self._discovered_address = address
+        self._discovered_mac = mac
+        self.context["title_placeholders"] = {"name": discovery_info.hostname or address}
+        return await self.async_step_user()
+
+    @callback
+    def _async_existing_mac(self, mac, address=None):
+        """Recognize old manual entries too, migrating their missing unique ID."""
+        for entry in self._async_current_entries():
+            if normalize_mac(entry.data.get(CONF_MAC, "")) != mac:
+                continue
+            updates = {CONF_ADDRESS: address} if address is not None else {}
+            self.hass.config_entries.async_update_entry(
+                entry, unique_id=mac, data={**entry.data, **updates}
+            )
+            return True
+        return False
 
     async def async_step_user(self, user_input=None):
         """Handle a flow initialized by the user."""
@@ -49,6 +122,14 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                 user_input[CONF_PORT],
             )
             if data is not None:
+                mac = normalize_mac(data["mac"])
+                if self._discovered_mac and self._discovered_mac != mac:
+                    self._errors["base"] = "wrong_device"
+                    return await self._show_config_form(user_input)
+                await self.async_set_unique_id(mac)
+                if self._async_existing_mac(mac):
+                    return self.async_abort(reason="already_configured")
+                self._abort_if_unique_id_configured()
                 user_input[CONF_MAC] = data.get("mac")
                 title = data.get("name")
                 return self.async_create_entry(title=title, data=user_input)
@@ -70,7 +151,7 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                 {
                     vol.Required(CONF_USERNAME, default="admin"): str,
                     vol.Required(CONF_PASSWORD): str,
-                    vol.Required(CONF_ADDRESS): str,
+                    vol.Required(CONF_ADDRESS, default=(user_input or {}).get(CONF_ADDRESS, self._discovered_address or "")): str,
                     vol.Required(CONF_PORT, default="443"): str,
                 }
             ),
