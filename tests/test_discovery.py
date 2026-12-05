@@ -128,6 +128,7 @@ async def test_unreachable_discovery_does_not_break_manual_setup(discovery_env):
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "dhcp"}, data=discovery())
     assert result["reason"] == "cannot_connect"
     manual = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    manual = await hass.config_entries.flow.async_configure(manual["flow_id"], {"next_step_id": "manual"})
     assert manual["type"] == "form"
 
 
@@ -151,6 +152,7 @@ async def test_manual_setup_deduplicates_old_entries_by_mac(discovery_env):
     )
     hass.config_entries._entries[entry.entry_id] = entry
     flow = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    flow = await hass.config_entries.flow.async_configure(flow["flow_id"], {"next_step_id": "manual"})
     with patch.object(NetgearFlowHandler, "_test_credentials", new=AsyncMock(return_value={"mac": MAC, "name": "AP"})):
         result = await hass.config_entries.flow.async_configure(flow["flow_id"], {
             "username": "admin", "password": "new", "address": "192.0.2.20", "port": "443"
@@ -159,3 +161,144 @@ async def test_manual_setup_deduplicates_old_entries_by_mac(discovery_env):
     assert entry.unique_id == MAC
     assert entry.data["password"] == "existing"
     assert entry.data["address"] == "192.0.2.1"
+
+
+async def start_scan(hass, subnet="192.0.2.0/30", port=8443):
+    """Choose scanning from the real setup menu and submit a subnet."""
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    assert result["type"] == "menu"
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "scan"})
+    assert result["step_id"] == "scan"
+    return await hass.config_entries.flow.async_configure(result["flow_id"], {"subnet": subnet, "port": port})
+
+
+async def test_scan_finds_static_ap_and_prefills_selected_port(discovery_env):
+    """Static-IP discovery uses a selected subnet and never logs in during probing."""
+    hass, _, _ = discovery_env
+
+    async def probe(address, port):
+        assert port == 8443
+        return "WBE710" if address == "192.0.2.2" else None
+
+    with (
+        patch.object(NetgearFlowHandler, "_async_probe_access_point", new=AsyncMock(side_effect=probe)) as probes,
+        patch.object(NetgearFlowHandler, "_test_credentials", new=AsyncMock(return_value={"mac": MAC, "name": "AP"})) as login,
+    ):
+        progress = await start_scan(hass)
+        assert progress["type"] == "progress"
+        await hass.async_block_till_done(wait_background_tasks=True)
+        result = await hass.config_entries.flow.async_configure(progress["flow_id"])
+        assert result["step_id"] == "scan_select"
+        result = await hass.config_entries.flow.async_configure(progress["flow_id"], {"address": "192.0.2.2"})
+        assert result["step_id"] == "user"
+        login.assert_not_awaited()
+        submitted = result["data_schema"]({"password": "secret"})
+        assert submitted["address"] == "192.0.2.2"
+        assert submitted["port"] == "8443"
+        saved = await hass.config_entries.flow.async_configure(progress["flow_id"], submitted)
+        assert saved["type"] == "create_entry"
+        assert saved["result"].unique_id == MAC
+        assert saved["data"]["port"] == "8443"
+    assert {call.args[0] for call in probes.await_args_list} == {"192.0.2.1", "192.0.2.2"}
+
+
+@pytest.mark.parametrize("subnet", ["192.168.0.0/16", "0.0.0.0/0", "8.8.8.0/24", "2001:db8::/120", "not-a-subnet"])
+async def test_scan_rejects_invalid_or_excessive_scope(discovery_env, subnet):
+    """Never start probes for a large, public or invalid network."""
+    hass, session, _ = discovery_env
+    result = await start_scan(hass, subnet=subnet)
+    assert result["type"] == "form"
+    assert result["errors"] == {"subnet": "invalid_subnet"}
+    session.get.assert_not_called()
+
+
+async def test_empty_scan_can_be_retried(discovery_env):
+    """No matches returns to the subnet form rather than creating an entry."""
+    hass, _, _ = discovery_env
+    with patch.object(NetgearFlowHandler, "_async_probe_access_point", new=AsyncMock(return_value=None)):
+        progress = await start_scan(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        result = await hass.config_entries.flow.async_configure(progress["flow_id"])
+        assert result["step_id"] == "scan"
+        assert result["errors"] == {"base": "no_devices"}
+
+
+async def test_scan_concurrency_is_bounded(discovery_env):
+    """A scan cannot open more than sixteen concurrent candidate probes."""
+    import asyncio
+
+    hass, _, _ = discovery_env
+    active = peak = count = 0
+
+    async def probe(address, port):
+        nonlocal active, peak, count
+        active += 1
+        count += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0)
+        active -= 1
+        return None
+
+    with patch.object(NetgearFlowHandler, "_async_probe_access_point", new=probe_wrapper(probe)):
+        await start_scan(hass, subnet="192.0.2.0/27")
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert count == 30
+    assert 1 < peak <= 16
+    assert active == 0
+
+
+def probe_wrapper(function):
+    """Adapt a function to an instance method for scan concurrency testing."""
+    async def wrapped(self, address, port):
+        return await function(address, port)
+    return wrapped
+
+
+async def test_aborting_scan_cancels_pending_probes(discovery_env):
+    """Closing the flow stops in-flight work and queued hosts."""
+    import asyncio
+
+    hass, _, _ = discovery_env
+    started = asyncio.Event()
+    active = 0
+
+    async def probe(address, port):
+        nonlocal active
+        active += 1
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            active -= 1
+
+    with patch.object(NetgearFlowHandler, "_async_probe_access_point", new=probe_wrapper(probe)):
+        progress = await start_scan(hass, subnet="192.0.2.0/24")
+        await started.wait()
+        hass.config_entries.flow.async_abort(progress["flow_id"])
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert active == 0
+
+
+@pytest.mark.parametrize("model", ["WBE710", "WBE7xx", "WAX610Y", "WAC510"])
+async def test_supported_login_page_families(discovery_env, model):
+    """Use the same verified model signatures for DHCP and explicit scanning."""
+    hass, _, response = discovery_env
+    response.content.read.return_value = f"<title>NETGEAR {model}</title>".encode()
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "dhcp"}, data=discovery())
+    assert result["type"] == "form"
+
+
+async def test_scan_skips_existing_entry_addresses(discovery_env):
+    """Already configured APs should not be probed or offered again by address."""
+    hass, _, _ = discovery_env
+    kwargs = {"subentries_data": []} if "subentries_data" in inspect.signature(ConfigEntry).parameters else {}
+    entry = ConfigEntry(
+        data={"address": "192.0.2.1", "mac": MAC}, discovery_keys=MappingProxyType({}),
+        domain=DOMAIN, minor_version=1, options={}, source="user", title="AP", unique_id=MAC,
+        version=1, **kwargs,
+    )
+    hass.config_entries._entries[entry.entry_id] = entry
+    with patch.object(NetgearFlowHandler, "_async_probe_access_point", new=AsyncMock(return_value=None)) as probe:
+        await start_scan(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    probe.assert_awaited_once_with("192.0.2.2", 8443)

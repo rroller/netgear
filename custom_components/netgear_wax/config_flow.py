@@ -1,5 +1,6 @@
 """Adds config flow (UI flow) for Netgear WAX access points"""
 import logging
+import asyncio
 import ipaddress
 import re
 from typing import TYPE_CHECKING
@@ -43,6 +44,11 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         self._errors = {}
         self._discovered_address = None
         self._discovered_mac = None
+        self._discovered_port = 443
+        self._scan_subnet = ""
+        self._scan_task = None
+        self._scan_results = {}
+        self._scan_failed = False
 
     async def async_step_dhcp(self, discovery_info: "DhcpServiceInfo"):
         """Offer supported APs observed by Home Assistant's DHCP discovery."""
@@ -63,35 +69,140 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
 
         # Generic NETGEAR hostnames also belong to routers and switches. Verify
         # the firmware login page before offering an AP configuration card.
-        session = async_get_clientsession(self.hass, verify_ssl=False)
         try:
-            async with session.get(
-                URL.build(scheme="https", host=address, port=443),
-                allow_redirects=False, timeout=aiohttp.ClientTimeout(total=3),
-            ) as response:
-                response.raise_for_status()
-                if response.status != 200:
-                    return self.async_abort(reason="not_supported")
-                content = bytearray()
-                while len(content) < 32768:
-                    chunk = await response.content.read(min(4096, 32768 - len(content)))
-                    if not chunk:
-                        break
-                    content.extend(chunk)
-                    if b"</title>" in content.lower():
-                        break
-                page = content.decode("utf-8", errors="replace")
+            model = await self._async_probe_access_point(address, 443)
         except (aiohttp.ClientError, TimeoutError):
             return self.async_abort(reason="cannot_connect")
-        if not re.search(
-            r"<title>\s*NETGEAR\s+(?:WAX6(?:\d{2}|xx)[a-z]*|WAC5(?:\d{2}|xx)[a-z]*)\s*</title>",
-            page, re.IGNORECASE,
-        ):
+        if model is None:
             return self.async_abort(reason="not_supported")
         self._discovered_address = address
         self._discovered_mac = mac
         self.context["title_placeholders"] = {"name": discovery_info.hostname or address}
         return await self.async_step_user()
+
+    async def _async_probe_access_point(self, address, port):
+        """Identify an AP without credentials or following redirects."""
+        session = async_get_clientsession(self.hass, verify_ssl=False)
+        async with session.get(
+            URL.build(scheme="https", host=address, port=port),
+            allow_redirects=False, timeout=aiohttp.ClientTimeout(total=3),
+        ) as response:
+            response.raise_for_status()
+            if response.status != 200:
+                return None
+            content = bytearray()
+            while len(content) < 32768:
+                chunk = await response.content.read(min(4096, 32768 - len(content)))
+                if not chunk:
+                    break
+                content.extend(chunk)
+                if b"</title>" in content.lower():
+                    break
+        match = re.search(
+            r"<title>\s*NETGEAR\s+((?:WAX6|WAC5|WBE7)(?:\d{2}|xx)[a-z]*)\s*</title>",
+            content.decode("utf-8", errors="replace"), re.IGNORECASE,
+        )
+        return match.group(1) if match else None
+
+    async def async_step_manual(self, user_input=None):
+        """Enter an AP address and credentials manually."""
+        return await self._show_config_form(user_input)
+
+    def _scan_schema(self, user_input=None):
+        """Preserve the selected network and port on scan form errors."""
+        values = user_input or {}
+        return vol.Schema({
+            vol.Required("subnet", default=values.get("subnet", self._scan_subnet)): str,
+            vol.Required(CONF_PORT, default=values.get(CONF_PORT, self._discovered_port)):
+                vol.All(vol.Coerce(int), vol.Range(min=1, max=65535)),
+        })
+
+    async def async_step_scan(self, user_input=None):
+        """Ask the user which private IPv4 subnet and HTTPS port to scan."""
+        errors = {}
+        if user_input is not None:
+            try:
+                network = ipaddress.ip_network(user_input["subnet"], strict=False)
+                if network.version != 4 or network.num_addresses > 256 or not network.is_private:
+                    raise ValueError
+            except ValueError:
+                errors["subnet"] = "invalid_subnet"
+            else:
+                self._scan_subnet = str(network)
+                self._discovered_port = int(user_input[CONF_PORT])
+                self._scan_results = {}
+                self._scan_task = None
+                self._scan_failed = False
+                return await self.async_step_scan_progress()
+        return self.async_show_form(step_id="scan", data_schema=self._scan_schema(user_input), errors=errors)
+
+    async def _async_scan(self):
+        """Probe at most 16 hosts at a time and cancel all probes on flow abort."""
+        semaphore = asyncio.Semaphore(16)
+        known = {entry.data.get(CONF_ADDRESS) for entry in self._async_current_entries()}
+
+        async def probe(address):
+            async with semaphore:
+                try:
+                    model = await self._async_probe_access_point(address, self._discovered_port)
+                except (aiohttp.ClientError, TimeoutError):
+                    return None
+                return (address, model) if model else None
+
+        tasks = [asyncio.create_task(probe(str(host)))
+                 for host in ipaddress.ip_network(self._scan_subnet).hosts()
+                 if str(host) not in known]
+        try:
+            found = await asyncio.gather(*tasks)
+            results = {}
+            for item in found:
+                if item is not None:
+                    address, model = item
+                    results[address] = f"{model} — {address}"
+            return results
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def async_step_scan_progress(self, user_input=None):
+        """Keep the configuration UI responsive while the user-requested scan runs."""
+        if self._scan_task is None:
+            self._scan_task = self.hass.async_create_background_task(
+                self._async_scan(), "netgear_wax find access points"
+            )
+        if not self._scan_task.done():
+            return self.async_show_progress(
+                step_id="scan_progress", progress_action="scan",
+                description_placeholders={"subnet": self._scan_subnet},
+                progress_task=self._scan_task,
+            )
+        try:
+            self._scan_results = self._scan_task.result()
+        except asyncio.CancelledError:
+            return self.async_abort(reason="scan_cancelled")
+        except Exception:
+            _LOGGER.debug("Access point scan failed", exc_info=True)
+            self._scan_failed = True
+        return self.async_show_progress_done(next_step_id="scan_select")
+
+    async def async_step_scan_select(self, user_input=None):
+        """Select one discovered AP, then ask for its administrator credentials."""
+        if self._scan_failed or not self._scan_results:
+            return self.async_show_form(
+                step_id="scan", data_schema=self._scan_schema(),
+                errors={"base": "scan_failed" if self._scan_failed else "no_devices"},
+            )
+        if user_input is not None:
+            address = user_input[CONF_ADDRESS]
+            if address not in self._scan_results:
+                return self.async_abort(reason="not_supported")
+            self._discovered_address = address
+            return await self._show_config_form(None)
+        return self.async_show_form(step_id="scan_select", data_schema=vol.Schema({
+            vol.Required(CONF_ADDRESS): vol.In(self._scan_results)
+        }))
 
     @callback
     def _async_existing_mac(self, mac, address=None):
@@ -109,10 +220,6 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_user(self, user_input=None):
         """Handle a flow initialized by the user."""
         self._errors = {}
-
-        # Uncomment the next 2 lines if only a single instance of the integration is allowed:
-        # if self._async_current_entries():
-        #     return self.async_abort(reason="single_instance_allowed")
 
         if user_input is not None:
             data = await self._test_credentials(
@@ -136,7 +243,9 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
 
             return await self._show_config_form(user_input)
 
-        return await self._show_config_form(user_input)
+        if self._discovered_address:
+            return await self._show_config_form(None)
+        return self.async_show_menu(step_id="user", menu_options=["scan", "manual"])
 
     @staticmethod
     @callback
@@ -152,7 +261,7 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                     vol.Required(CONF_USERNAME, default="admin"): str,
                     vol.Required(CONF_PASSWORD): str,
                     vol.Required(CONF_ADDRESS, default=(user_input or {}).get(CONF_ADDRESS, self._discovered_address or "")): str,
-                    vol.Required(CONF_PORT, default="443"): str,
+                    vol.Required(CONF_PORT, default=str((user_input or {}).get(CONF_PORT, self._discovered_port))): str,
                 }
             ),
             errors=self._errors,

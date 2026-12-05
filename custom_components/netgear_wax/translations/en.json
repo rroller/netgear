@@ -4,12 +4,31 @@
     "step": {
       "user": {
         "title": "Add Netgear WAX Access Point",
-        "description": "Only WAX models supported for now",
+        "description": "Select an access point setup method or enter credentials for a discovered AP.",
         "data": {
           "username": "Username",
           "password": "Password",
           "address": "Address",
           "port": "Port"
+        },
+        "menu_options": {
+          "scan": "Find access points",
+          "manual": "Enter address manually"
+        }
+      },
+      "scan": {
+        "title": "Find access points",
+        "description": "Scan a private IPv4 subnet of up to 256 addresses (for example, 192.168.1.0/24). Enter the HTTPS port used by your APs. No login is attempted during the scan.",
+        "data": {
+          "subnet": "Subnet (CIDR)",
+          "port": "HTTPS port"
+        }
+      },
+      "scan_select": {
+        "title": "Choose an access point",
+        "description": "Select an AP to configure. You will enter its administrator credentials next.",
+        "data": {
+          "address": "Access point"
         }
       }
     },
@@ -17,13 +36,20 @@
       "auth": "The access point rejected the login. Check the local administrator username and password.",
       "wrong_device": "The address now belongs to a different device. Check the access point address and try again.",
       "cannot_connect": "Unable to communicate with the access point. Check the address, port, and network connection. Enable debug logging for details.",
-      "invalid_response": "The access point returned an unexpected response. Its firmware or API may be incompatible. Enable debug logging for details."
+      "invalid_response": "The access point returned an unexpected response. Its firmware or API may be incompatible. Enable debug logging for details.",
+      "invalid_subnet": "Enter a private IPv4 subnet with at most 256 addresses (/24 or smaller).",
+      "no_devices": "No new supported access points found. Check the subnet, port and routing, or use manual setup.",
+      "scan_failed": "The scan could not complete. Try again or use manual setup."
     },
     "abort": {
       "single_instance_allowed": "Only a single instance is allowed.",
       "already_configured": "This access point is already configured.",
       "not_supported": "The discovered device is not a supported Netgear access point.",
-      "cannot_connect": "Unable to reach the discovered access point. You can add it manually."
+      "cannot_connect": "Unable to reach the discovered access point. You can add it manually.",
+      "scan_cancelled": "The access point scan was cancelled."
+    },
+    "progress": {
+      "scan": "Scanning {subnet} for supported access points\u2026"
     }
   },
   "options": {
