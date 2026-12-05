@@ -6,7 +6,7 @@ import time
 from typing import Any, List, Dict
 import logging
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from homeassistant.core_config import Config
 from homeassistant.components import persistent_notification
@@ -14,18 +14,20 @@ from homeassistant.config_entries import (
     ConfigEntry, ConfigEntryChange, SIGNAL_CONFIG_ENTRY_CHANGED,
 )
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryNotReady, ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 
-from .client import NetgearClient, Stat, WirelessClient
+from .client import NetgearClient, NetgearAuthenticationError, Stat, WirelessClient
 from .client_names import normalize_mac, useful_name
 from .client_wax import NetgearWaxClient, DeviceState, Ssid
 
 from .const import (
+    CONF_STATUS_INTERVAL, CONF_CLIENTS_INTERVAL, CONF_FIRMWARE_INTERVAL,
+    DEFAULT_STATUS_INTERVAL, DEFAULT_CLIENTS_INTERVAL, DEFAULT_FIRMWARE_INTERVAL,
     CONF_PASSWORD,
     CONF_PORT,
     CONF_USERNAME,
@@ -89,7 +91,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     # Assistant and reuses the same coordinator and task, so the device sees
     # a single login.
     pending = hass.data[DOMAIN].setdefault(DATA_PENDING_SETUP, {})
-    signature = (address, port, username, password, mac)
+    signature = (address, port, username, password, mac, dict(entry.options))
     cached = pending.get(entry.entry_id)
     if cached is not None and cached[2] != signature:
         # The entry was reconfigured while its first refresh was pending.
@@ -97,7 +99,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         cached = None
     if cached is None:
         coordinator = NetgearDataUpdateCoordinator(
-            hass, address, port, username, password, mac, entry.entry_id
+            hass, address, port, username, password, mac, entry.entry_id, options=entry.options
         )
         task = hass.async_create_background_task(
             coordinator.async_refresh(), f"{DOMAIN} first refresh {entry.entry_id}"
@@ -138,7 +140,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     if entry.entry_id not in pending or task.cancelled():
         raise ConfigEntryNotReady("Initial refresh was cancelled")
     if not coordinator.last_update_success or task.exception() is not None:
+        exception = getattr(coordinator, "last_exception", None)
         await _async_stop_pending_setup(hass, entry.entry_id)
+        if isinstance(exception, ConfigEntryAuthFailed):
+            raise exception
         raise ConfigEntryNotReady
 
     pending.pop(entry.entry_id)[3]()
@@ -177,11 +182,19 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
         password: str,
         mac: str,
         entry_id: str,
+        options=None,
     ) -> None:
         """Initialize"""
         # TODO: Support multiple clients here
         self.client: NetgearClient = NetgearWaxClient(username, password, address, port,
                                                       async_get_clientsession(hass, verify_ssl=False))
+        options = options or {}
+        self._update_lock = asyncio.Lock()
+        self._clients_interval = options.get(CONF_CLIENTS_INTERVAL, DEFAULT_CLIENTS_INTERVAL)
+        self._firmware_interval = options.get(CONF_FIRMWARE_INTERVAL, DEFAULT_FIRMWARE_INTERVAL)
+        self._clients_last_attempt = None
+        self.clients_last_updated = None
+        self.clients_update_failed = False
         self.platforms = []
         self._initialized = False
         self._mac = mac
@@ -201,7 +214,7 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
 
         super().__init__(
             hass, _LOGGER, config_entry=None, name=DOMAIN,
-            update_interval=SCAN_INTERVAL_SECONDS,
+            update_interval=timedelta(seconds=options.get(CONF_STATUS_INTERVAL, DEFAULT_STATUS_INTERVAL)),
         )
 
     async def async_stop(self, event: Any):
@@ -217,17 +230,28 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
             _LOGGER.debug("Failed to log out", exc_info=True)
 
     async def _async_update_data(self) -> DeviceState:
-        """Reload information by fetching from the API"""
+        """Serialize refreshes because the AP has a limited API session."""
+        async with self._update_lock:
+            try:
+                return await self._async_fetch_data()
+            except NetgearAuthenticationError as exception:
+                raise ConfigEntryAuthFailed("Access point rejected authentication") from exception
+
+    async def _async_fetch_data(self) -> DeviceState:
+        """Refresh status and independently scheduled optional data."""
         # Only check for firmware updates every 6 hours
         try:
             check_firmware = (
                 self._firmware_last_checked is None
-                or time.monotonic() - self._firmware_last_checked >= 21600
+                or time.monotonic() - self._firmware_last_checked >= self._firmware_interval
             )
 
             if check_firmware and not self.client.firmware_install_in_progress:
-                await self.client.check_for_firmware_updates()
+                async with asyncio.timeout(15):
+                    await self.client.check_for_firmware_updates()
                 self._firmware_last_checked = time.monotonic()
+        except NetgearAuthenticationError:
+            raise
         except Exception as exception:
             # Not vital for this API to run so we'll pass on errors
             _LOGGER.info("Failed to check for firmware updates", exc_info=exception)
@@ -235,21 +259,38 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
         try:
             # Read the AP's cached result on every poll, including results that
             # arrive after the check or an upgrade performed in the device UI.
-            self._state = await self.client.async_get_state(check_firmware=True)
-            self._ssids = await self.client.async_get_ssids()
-            radios = ["wlan0", "wlan1"]
-            if "wlan2" in self._state.stats:
-                radios.append("wlan2")
-            wireless_clients = await self.client.async_get_wireless_clients(radios)
-            if self._initialized:
-                self._async_log_client_activity(
-                    self._wireless_clients, wireless_clients
-                )
-            self._wireless_clients = wireless_clients
-            self._initialized = True
+            async with asyncio.timeout(30):
+                self._state = await self.client.async_get_state(check_firmware=True)
+                self._ssids = await self.client.async_get_ssids()
+        except NetgearAuthenticationError:
+            raise
         except Exception as exception:
             _LOGGER.debug("Failed to read current state", exc_info=exception)
-            raise UpdateFailed() from exception
+            raise UpdateFailed("Failed to read access point status") from exception
+
+        now = time.monotonic()
+        if self._clients_last_attempt is None or now - self._clients_last_attempt >= self._clients_interval:
+            self._clients_last_attempt = now
+            radios = ["wlan0", "wlan1"]
+            if "wlan2" in (self._state.stats or {}):
+                radios.append("wlan2")
+            try:
+                async with asyncio.timeout(15):
+                    wireless_clients = await self.client.async_get_wireless_clients(radios)
+            except NetgearAuthenticationError:
+                raise
+            except Exception:
+                self.clients_update_failed = True
+                _LOGGER.warning("Failed to refresh connected clients; retaining the previous list", exc_info=True)
+            else:
+                if self._initialized:
+                    self._async_log_client_activity(self._wireless_clients, wireless_clients)
+                self.clients_update_failed = False
+                self.clients_last_updated = datetime.now(timezone.utc).isoformat()
+                self._wireless_clients = wireless_clients
+                self._initialized = True
+                if self.hass.data.get(DOMAIN, {}).get(DATA_LOGBOOK_READY):
+                    self._async_log_initial_client_activity()
 
         self._async_sync_device_firmware()
         self._async_notify_firmware_update()
@@ -352,7 +393,7 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
 
     def _async_log_initial_client_activity(self) -> None:
         """Record the clients found during the first coordinator refresh."""
-        if self._initial_client_activity_logged or self._device_id is None:
+        if self._initial_client_activity_logged or self._device_id is None or not self._initialized:
             return
         self._initial_client_activity_logged = True
 

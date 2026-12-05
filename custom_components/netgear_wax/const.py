@@ -34,6 +34,12 @@ CONF_PASSWORD = "password"
 CONF_ADDRESS = "address"
 CONF_PORT = "port"
 CONF_MAC = "mac"
+CONF_STATUS_INTERVAL = "status_interval"
+CONF_CLIENTS_INTERVAL = "clients_interval"
+CONF_FIRMWARE_INTERVAL = "firmware_interval"
+DEFAULT_STATUS_INTERVAL = 60
+DEFAULT_CLIENTS_INTERVAL = 60
+DEFAULT_FIRMWARE_INTERVAL = 21600
 
 STARTUP_MESSAGE = f"""
 -------------------------------------------------------------------

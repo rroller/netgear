@@ -17,9 +17,12 @@ from yarl import URL
 if TYPE_CHECKING:
     from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 
+from .client import NetgearAuthenticationError
 from .client_wax import NetgearWaxClient
 from .client_names import normalize_mac
 from .const import (
+    CONF_STATUS_INTERVAL, CONF_CLIENTS_INTERVAL, CONF_FIRMWARE_INTERVAL,
+    DEFAULT_STATUS_INTERVAL, DEFAULT_CLIENTS_INTERVAL, DEFAULT_FIRMWARE_INTERVAL,
     CONF_PASSWORD,
     CONF_USERNAME,
     CONF_ADDRESS,
@@ -247,6 +250,49 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
             return await self._show_config_form(None)
         return self.async_show_menu(step_id="user", menu_options=["scan", "manual"])
 
+    async def async_step_reconfigure(self, user_input=None):
+        """Change the connection while preserving the device and entities."""
+        return await self._async_edit_connection("reconfigure", user_input)
+
+    async def async_step_reauth(self, entry_data):
+        """Recover from rejected credentials."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(self, user_input=None):
+        return await self._async_edit_connection("reauth_confirm", user_input)
+
+    async def _async_edit_connection(self, step, user_input):
+        reauth = step == "reauth_confirm"
+        entry = self._get_reauth_entry() if reauth else self._get_reconfigure_entry()
+        self._errors = {}
+        values = {**entry.data, **(user_input or {})}
+        if user_input is not None:
+            values[CONF_PASSWORD] = user_input.get(CONF_PASSWORD) or entry.data[CONF_PASSWORD]
+            result = await self._test_credentials(values[CONF_USERNAME], values[CONF_PASSWORD],
+                                                  values[CONF_ADDRESS], values[CONF_PORT])
+            if result is not None:
+                mac = normalize_mac(result["mac"])
+                if mac != normalize_mac(entry.data.get(CONF_MAC) or entry.unique_id or ""):
+                    self._errors["base"] = "wrong_device"
+                else:
+                    listeners = bool(entry.update_listeners)
+                    changed = self.hass.config_entries.async_update_entry(
+                        entry, data={**values, CONF_MAC: result["mac"]}, unique_id=mac)
+                    if not listeners or not changed:
+                        self.hass.config_entries.async_schedule_reload(entry.entry_id)
+                    return self.async_abort(reason="reauth_successful" if reauth else "reconfigure_successful")
+        schema = {
+            vol.Required(CONF_USERNAME, default=values[CONF_USERNAME]): str,
+            (vol.Required(CONF_PASSWORD) if reauth else vol.Optional(CONF_PASSWORD)): str,
+        }
+        if not reauth:
+            schema.update({
+                vol.Required(CONF_ADDRESS, default=values[CONF_ADDRESS]): str,
+                vol.Required(CONF_PORT, default=int(values[CONF_PORT])):
+                    vol.All(vol.Coerce(int), vol.Range(min=1, max=65535)),
+            })
+        return self.async_show_form(step_id=step, data_schema=vol.Schema(schema), errors=self._errors)
+
     @staticmethod
     @callback
     def async_get_options_flow(config_entry):
@@ -279,6 +325,8 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
             if state is None or not state.mac_address:
                 raise ValueError("Device state did not include a MAC address")
             return {"mac": state.mac_address, "name": state.device_name}
+        except NetgearAuthenticationError:
+            self._errors["base"] = "auth"
         except aiohttp.ClientResponseError as exception:
             self._errors["base"] = (
                 "auth" if stage == "login" and exception.status in (401, 403)
@@ -316,19 +364,28 @@ class NetgearOptionsFlowHandler(config_entries.OptionsFlow):
         # Home Assistant attaches the config entry after constructing the flow.
         if self.options is None:
             self.options = dict(self.config_entry.options)
+        errors = {}
+        values = {**self.options, **(user_input or {})}
+        intervals = {
+            CONF_STATUS_INTERVAL: (DEFAULT_STATUS_INTERVAL, 10, 3600),
+            CONF_CLIENTS_INTERVAL: (DEFAULT_CLIENTS_INTERVAL, 30, 86400),
+            CONF_FIRMWARE_INTERVAL: (DEFAULT_FIRMWARE_INTERVAL, 300, 604800),
+        }
         if user_input is not None:
-            self.options.update(user_input)
-            return await self._update_options()
-
-        return self.async_show_form(
-            step_id="user",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(x, default=self.options.get(x, True)): bool
-                    for x in sorted(PLATFORMS)
-                }
-            ),
-        )
+            status = values.get(CONF_STATUS_INTERVAL, DEFAULT_STATUS_INTERVAL)
+            for key in (CONF_CLIENTS_INTERVAL, CONF_FIRMWARE_INTERVAL):
+                if values.get(key, intervals[key][0]) < status:
+                    errors[key] = "interval_too_short"
+            if not errors:
+                self.options.update(user_input)
+                return await self._update_options()
+        schema = {vol.Required(x, default=values.get(x, True)): bool for x in sorted(PLATFORMS)}
+        schema.update({
+            vol.Required(key, default=values.get(key, default)):
+                vol.All(vol.Coerce(int), vol.Range(min=minimum, max=maximum))
+            for key, (default, minimum, maximum) in intervals.items()
+        })
+        return self.async_show_form(step_id="user", data_schema=vol.Schema(schema), errors=errors)
 
     async def _update_options(self):
         """Update config entry options."""

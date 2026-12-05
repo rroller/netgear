@@ -14,6 +14,7 @@ from typing import List, Optional
 from custom_components.netgear_wax.client import (
     DeviceState,
     NetgearClient,
+    NetgearAuthenticationError,
     Ssid,
     Stat,
     WirelessClient,
@@ -63,7 +64,13 @@ class NetgearWaxClient(NetgearClient):
         data = json.dumps({"system": {"basicSettings": {"adminName": self._username, "adminPasswd": self._password}}})
         response = await self._session.post(url=self._base_url + "/socketCommunication", data=data,
                                             cookies={"lhttpdsid": lhttpdsid} if lhttpdsid else None)
+        if response.status in (401, 403):
+            raise NetgearAuthenticationError("Access point rejected login")
         response.raise_for_status()
+        if not response.headers.get("security"):
+            result = json.loads(await response.text())
+            if isinstance(result, dict) and str(result.get("data", {}).get("err_code")) in ("26", "27"):
+                raise NetgearAuthenticationError("Access point rejected login")
 
         # New firmware may issue or rotate the cookie only after login.
         lhttpdsid = self.find_lhttpdsid(response) or lhttpdsid
@@ -359,12 +366,16 @@ class NetgearWaxClient(NetgearClient):
                 response.release()
                 await self.async_login()
                 continue
+            if response.status == 401:
+                raise NetgearAuthenticationError("Access point rejected authentication")
             response.raise_for_status()
             result = json.loads(await response.text())
             status = str(result.get("status")) if isinstance(result, dict) else None
             if status == "100" and attempt == 0:
                 await self.async_login()
                 continue
+            if status == "100":
+                raise NetgearAuthenticationError(f"Netgear request to {path} failed with status {status}")
             if status != "0":
                 raise ValueError(f"Netgear request to {path} failed with status {status}")
             return result

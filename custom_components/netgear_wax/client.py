@@ -50,6 +50,10 @@ class DeviceState:
     stats: Dict[str, Stat] = None
 
 
+class NetgearAuthenticationError(ValueError):
+    """The AP explicitly rejected authentication, not a connectivity failure."""
+
+
 class NetgearClient(abc.ABC):
     """ NetgearWaxClient is the client for accessing Netgear WAX access points """
 

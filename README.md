@@ -173,3 +173,30 @@ logger:
   logs:
     custom_components.netgear_wax: debug
 ```
+
+
+### Polling and connection settings
+
+Use **Configure** on an integration entry to change polling intervals (seconds):
+
+| Setting | Default | Allowed range |
+| --- | --- | --- |
+| AP status | 60 | 10–3,600 |
+| Connected clients | 60 | 30–86,400 |
+| Firmware checks | 21,600 (6 hours) | 300–604,800 |
+
+Client and firmware intervals must be at least the status interval. They run on
+status refreshes, so intervals are rounded up to the next status refresh. For
+slow APs or several APs, try a connected-client interval of 300 seconds. Requests
+within each AP refresh are serialized. A failed client-list refresh retains the
+previous list and does not make AP status unavailable or report false client
+disconnections. The client sensor exposes `clients_last_updated` and
+`clients_update_failed` so automations can check whether the list is stale.
+Firmware checks that fail are retried on the next status refresh.
+
+Use the entry menu's **Reconfigure** action to change its address, HTTPS port or
+administrator credentials. Leave the password blank to keep the saved password.
+The integration verifies the AP's MAC address before saving changes, preserving
+existing devices, entities and options. Explicitly rejected credentials also
+start Home Assistant's reauthentication flow; network outages and malformed
+responses remain connection errors rather than password prompts.
