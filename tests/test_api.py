@@ -875,3 +875,62 @@ async def test_firmware_update_entity_unknown_without_available_version(coordina
     coordinator._state = await client.async_get_state(True)
     assert entity.latest_version is None
     assert entity.state is None
+
+
+async def test_firmware_update_creates_and_clears_bell_notification(coordinator, client):
+    """Use HA's real notification store, including dismissal and version changes."""
+    from homeassistant.components import persistent_notification
+
+    notifications = persistent_notification._async_get_or_create_notifications(coordinator.hass)
+    notification_id = f"{DOMAIN}_firmware_test-entry"
+    persistent_notification.async_create(coordinator.hass, "unrelated", notification_id="other")
+    client.check_for_firmware_updates = AsyncMock()
+    client._session.post.return_value = response(state_response(
+        {"ImageAvailable": "1", "ImageVersion": "V15.0.0.18"}, version="V12.8.0.7"
+    ))
+    await coordinator._async_update_data()
+    notification = notifications[notification_id]
+    assert "Test AP" in notification["title"]
+    assert "V12.8.0.7" in notification["message"]
+    assert "V15.0.0.18" in notification["message"]
+    assert "https://ap.example:443" in notification["message"]
+    await coordinator._async_update_data()
+    assert notifications[notification_id] is notification
+
+    # User dismissal remains respected on subsequent polls of the same version.
+    persistent_notification.async_dismiss(coordinator.hass, notification_id)
+    await coordinator._async_update_data()
+    assert notification_id not in notifications
+
+    client._session.post.return_value = response(state_response(
+        {"ImageAvailable": "1", "ImageVersion": "V15.0.0.19"}, version="V12.8.0.7"
+    ))
+    await coordinator._async_update_data()
+    assert "V15.0.0.19" in notifications[notification_id]["message"]
+
+    # Missing data must not dismiss the notification for an already known update.
+    client._session.post.return_value = response(state_response(version="V12.8.0.7"))
+    await coordinator._async_update_data()
+    assert notification_id in notifications
+
+    client._session.post.return_value = response(state_response(
+        {"ImageAvailable": "0"}, version="V15.0.0.19"
+    ))
+    await coordinator._async_update_data()
+    assert notification_id not in notifications
+    assert "other" in notifications
+
+
+async def test_firmware_bell_notification_without_version_and_unknown_state(coordinator, client):
+    """A known update flag can notify without a version; unknown must not notify."""
+    from homeassistant.components import persistent_notification
+
+    notifications = persistent_notification._async_get_or_create_notifications(coordinator.hass)
+    client.check_for_firmware_updates = AsyncMock()
+    client._session.post.return_value = response(state_response())
+    await coordinator._async_update_data()
+    assert not notifications
+    client._session.post.return_value = response(state_response({"ImageAvailable": "1"}))
+    await coordinator._async_update_data()
+    notification_id = f"{DOMAIN}_firmware_test-entry"
+    assert "A firmware update" in notifications[notification_id]["message"]

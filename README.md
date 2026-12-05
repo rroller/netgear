@@ -89,6 +89,12 @@ and links to the AP's web interface for installation. Reload the integration or
 restart Home Assistant after upgrading to add this entity to existing devices.
 Its visibility also follows Home Assistant's entity and update display settings.
 
+Available firmware also creates a notification in Home Assistant's notification
+bell, with the device name, installed and available versions, and a link to the
+AP. Dismissing it keeps it dismissed for that version during the current
+integration session; a different advertised version or a reload can notify
+again. The notification clears when the AP reports no update is available.
+
 The existing Update sensor reports `1` when firmware is available and `0` when the device
 reports no update. It is unknown until a valid result is received, and retains
 the last valid result if a later response omits firmware information. Firmware

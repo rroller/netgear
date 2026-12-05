@@ -9,6 +9,7 @@ import logging
 from datetime import timedelta
 
 from homeassistant.core_config import Config
+from homeassistant.components import persistent_notification
 from homeassistant.config_entries import (
     ConfigEntry, ConfigEntryChange, SIGNAL_CONFIG_ENTRY_CHANGED,
 )
@@ -194,7 +195,9 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
             EVENT_LOGBOOK_READY, self._async_handle_logbook_ready
         )
         self._firmware_last_checked: float | None = None
+        self._firmware_notified_version: str | None = None
         self._address = address
+        self._port = port
 
         super().__init__(
             hass, _LOGGER, config_entry=None, name=DOMAIN,
@@ -248,7 +251,35 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
             _LOGGER.debug("Failed to read current state", exc_info=exception)
             raise UpdateFailed() from exception
 
+        self._async_notify_firmware_update()
         return self._state
+
+    @callback
+    def _async_notify_firmware_update(self) -> None:
+        """Show firmware availability in the notification bell, once per version."""
+        notification_id = f"{DOMAIN}_firmware_{self._entry_id}"
+        available = self._state.firmware_update_available
+        if available is False:
+            persistent_notification.async_dismiss(self.hass, notification_id)
+            self._firmware_notified_version = None
+            return
+        if available is not True:
+            return
+        version = self._state.firmware_latest_version or ""
+        if version == self._firmware_notified_version:
+            return
+        device = self._state.device_name or self._address
+        target = f"Firmware **{version}**" if version else "A firmware update"
+        persistent_notification.async_create(
+            self.hass,
+            f"{target} is available for **{device}**. "
+            f"Installed version: **{self._state.firmware_version}**. "
+            f"[Open the access point web interface](https://{self._address}:{self._port}) "
+            "to review and install the update.",
+            title=f"Netgear firmware update: {device}",
+            notification_id=notification_id,
+        )
+        self._firmware_notified_version = version
 
     def _async_log_client_activity(
         self,
