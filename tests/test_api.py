@@ -83,6 +83,10 @@ async def coordinator(tmp_path, client):
     from homeassistant.helpers import frame
     if hasattr(frame, "async_setup"):
         frame.async_setup(hass)
+    from homeassistant.helpers import device_registry as dr
+    hass.data[dr.DATA_REGISTRY] = dr.DeviceRegistry(hass)
+    with patch.object(dr.async_get(hass)._store, "async_load", new=AsyncMock(return_value=None)):
+        await dr.async_get(hass).async_load()
     with patch("custom_components.netgear_wax.async_get_clientsession"):
         result = NetgearDataUpdateCoordinator(
             hass, "ap.example", 443, "admin", "test-password", "test-mac", "test-entry"
@@ -1088,3 +1092,57 @@ async def test_ha_keeps_install_in_progress_and_cancels_monitor_on_unload(coordi
         await task
     assert entity.state_attributes["in_progress"] is False
     assert entity._install_task is None
+
+
+async def test_device_info_firmware_updates_after_upgrade(coordinator, client):
+    """Refresh the actual HA device registry after HA or web-UI firmware upgrades."""
+    from types import MappingProxyType
+    from homeassistant.config_entries import ConfigEntries, ConfigEntry
+    from homeassistant.helpers import device_registry as dr
+
+    hass = coordinator.hass
+    hass.config_entries = ConfigEntries(hass, {})
+    kwargs = {"subentries_data": []} if "subentries_data" in inspect.signature(ConfigEntry).parameters else {}
+    entry = ConfigEntry(
+        entry_id="test-entry", data={}, discovery_keys=MappingProxyType({}),
+        domain=DOMAIN, minor_version=1, options={}, source="user",
+        title="AP", unique_id="test-mac", version=1, **kwargs,
+    )
+    hass.config_entries._entries[entry.entry_id] = entry
+    registry = dr.async_get(hass)
+    device = registry.async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, "test-mac")},
+        manufacturer="Netgear", model="WBE710", name="AP", sw_version="V12.8.1.2",
+    )
+    other = registry.async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, "other-mac")},
+        sw_version="V12.8.1.2",
+    )
+    client.check_for_firmware_updates = AsyncMock()
+    client._session.post.return_value = response(state_response(version="V15.0.0.18"))
+    with patch.object(registry, "async_update_device", wraps=registry.async_update_device) as update:
+        await coordinator._async_update_data()
+        assert registry.async_get(device.id).sw_version == "V15.0.0.18"
+        assert registry.async_get(other.id).sw_version == "V12.8.1.2"
+        update.assert_called_once_with(device.id, sw_version="V15.0.0.18")
+        update.reset_mock()
+        await coordinator._async_update_data()
+        update.assert_not_called()
+        # Missing/blank versions must never replace the last known registry value.
+        client._session.post.return_value = response(state_response(version=""))
+        await coordinator._async_update_data()
+        assert registry.async_get(device.id).sw_version == "V15.0.0.18"
+        update.assert_not_called()
+
+
+async def test_first_refresh_does_not_create_device_registry_entry(coordinator, client):
+    """Initial setup must leave device creation to the entity platform."""
+    from homeassistant.helpers import device_registry as dr
+
+    registry = dr.async_get(coordinator.hass)
+    client.check_for_firmware_updates = AsyncMock()
+    client._session.post.return_value = response(state_response(version="V15.0.0.18"))
+    with patch.object(registry, "async_update_device", wraps=registry.async_update_device) as update:
+        await coordinator._async_update_data()
+    assert not registry.devices
+    update.assert_not_called()
