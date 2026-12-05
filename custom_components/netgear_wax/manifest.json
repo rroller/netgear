@@ -8,7 +8,7 @@
     "@rroller"
   ],
   "config_flow": true,
-  "dependencies": [],
+  "dependencies": ["persistent_notification"],
   "documentation": "https://github.com/rroller/netgear",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/rroller/netgear/issues",
