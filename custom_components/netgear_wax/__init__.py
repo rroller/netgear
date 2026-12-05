@@ -17,6 +17,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady, ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
@@ -26,6 +27,7 @@ from .client_names import normalize_mac, useful_name
 from .client_wax import NetgearWaxClient, DeviceState, Ssid
 
 from .const import (
+    CONF_FIRMWARE_NOTIFICATIONS,
     CONF_STATUS_INTERVAL, CONF_CLIENTS_INTERVAL, CONF_FIRMWARE_INTERVAL,
     DEFAULT_STATUS_INTERVAL, DEFAULT_CLIENTS_INTERVAL, DEFAULT_FIRMWARE_INTERVAL,
     CONF_PASSWORD,
@@ -209,6 +211,15 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
         )
         self._firmware_last_checked: float | None = None
         self._firmware_notified_version: str | None = None
+        self._firmware_notifications_enabled = options.get(CONF_FIRMWARE_NOTIFICATIONS, True)
+        self._notification_store = Store(hass, 1, f"{DOMAIN}.{entry_id}.firmware_notifications")
+        self._notification_store_loaded = False
+        self._dismissed_firmware_versions = set()
+        self._notification_store_dirty = False
+        self._clearing_notification = False
+        self._unsub_notifications = persistent_notification.async_register_callback(
+            hass, self._async_notification_updated
+        )
         self._address = address
         self._port = port
 
@@ -216,6 +227,39 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
             hass, _LOGGER, config_entry=None, name=DOMAIN,
             update_interval=timedelta(seconds=options.get(CONF_STATUS_INTERVAL, DEFAULT_STATUS_INTERVAL)),
         )
+
+    async def async_shutdown(self):
+        """Release callbacks and flush dismissal history on unload or shutdown."""
+        self._unsub_notifications()
+        await super().async_shutdown()
+        if self._notification_store_dirty:
+            await self._notification_store.async_save(self._notification_store_data())
+            self._notification_store_dirty = False
+
+    def _notification_store_data(self):
+        return {"dismissed_versions": sorted(self._dismissed_firmware_versions)}
+
+    @callback
+    def _async_notification_updated(self, update_type, notifications):
+        """Persist user dismissals, including dismiss-all, only for this AP."""
+        if (update_type != persistent_notification.UpdateType.REMOVED
+                or f"{DOMAIN}_firmware_{self._entry_id}" not in notifications
+                or self._clearing_notification
+                or self._firmware_notified_version is None):
+            return
+        self._dismissed_firmware_versions.add(self._firmware_notified_version.lstrip("Vv"))
+        self._notification_store_dirty = True
+        self._notification_store.async_delay_save(self._notification_store_data, 1)
+
+    @callback
+    def _async_clear_firmware_notification(self):
+        """Automatic removal is not a user dismissal."""
+        self._clearing_notification = True
+        try:
+            persistent_notification.async_dismiss(self.hass, f"{DOMAIN}_firmware_{self._entry_id}")
+        finally:
+            self._clearing_notification = False
+        self._firmware_notified_version = None
 
     async def async_stop(self, event: Any):
         """ Stop anything we need to stop """
@@ -292,6 +336,10 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
                 if self.hass.data.get(DOMAIN, {}).get(DATA_LOGBOOK_READY):
                     self._async_log_initial_client_activity()
 
+        if not self._notification_store_loaded:
+            stored = await self._notification_store.async_load()
+            self._dismissed_firmware_versions = set((stored or {}).get("dismissed_versions", []))
+            self._notification_store_loaded = True
         self._async_sync_device_firmware()
         self._async_notify_firmware_update()
         return self._state
@@ -318,13 +366,15 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
         """Show firmware availability in the notification bell, once per version."""
         notification_id = f"{DOMAIN}_firmware_{self._entry_id}"
         available = self._state.firmware_update_available
-        if available is False:
-            persistent_notification.async_dismiss(self.hass, notification_id)
-            self._firmware_notified_version = None
+        if not self._firmware_notifications_enabled or available is False:
+            self._async_clear_firmware_notification()
             return
         if available is not True:
             return
         version = self._state.firmware_latest_version or ""
+        if version.lstrip("Vv") in self._dismissed_firmware_versions:
+            self._async_clear_firmware_notification()
+            return
         if version == self._firmware_notified_version:
             return
         device = self._state.device_name or self._address

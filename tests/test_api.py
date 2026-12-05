@@ -6,6 +6,7 @@ import asyncio
 from copy import deepcopy
 import inspect
 from http.cookies import SimpleCookie
+from pathlib import Path
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -94,10 +95,14 @@ async def coordinator(tmp_path, client):
             hass, "ap.example", 443, "admin", "test-password", "test-mac", "test-entry"
         )
     result.client = client
+    result._notification_store.async_load = AsyncMock(return_value=None)
+    result._notification_store.async_save = AsyncMock()
+    result._notification_store.async_delay_save = Mock()
     client.async_get_ssids = AsyncMock(return_value=[])
     client.async_get_wireless_clients = AsyncMock(return_value=[])
     yield result
     result._unsub_logbook_ready()
+    result._unsub_notifications()
 
 
 async def test_entities_use_coordinator_updates_without_individual_polling(coordinator):
@@ -1235,3 +1240,137 @@ async def test_initial_auth_failure_surfaces_after_background_refresh(setup_env)
         await async_setup_entry(hass, entry)
     coordinator.async_stop.assert_awaited_once()
     assert entry.entry_id not in hass.data[DOMAIN]["pending_setup"]
+
+
+async def test_reboot_uses_web_ui_command_and_invalidates_session(client):
+    client._session.post.return_value = response({"status": "0"})
+    await client.async_reboot()
+    call = client._session.post.call_args
+    assert call.kwargs["url"] == "https://ap.example:443/reboot"
+    assert json.loads(call.kwargs["data"]) == {"reboot": 1}
+    assert call.kwargs["headers"]["security"]
+    assert client._lhttpdsid == client._security_token == ""
+
+
+@pytest.mark.parametrize("failure", ["rejected", "connection", "timeout"])
+async def test_reboot_does_not_retry_uncertain_or_failed_commands(client, failure):
+    client._session.post.return_value = response({"status": "1"})
+    if failure != "rejected":
+        client._session.post.side_effect = TimeoutError() if failure == "timeout" else aiohttp.ClientConnectionError()
+    with pytest.raises((ValueError, aiohttp.ClientError, TimeoutError)):
+        await client.async_reboot()
+    client._session.post.assert_awaited_once()
+    assert client._lhttpdsid
+
+
+async def test_reboot_button_identity_and_firmware_guard(coordinator, client):
+    from homeassistant.components.button import ButtonDeviceClass
+    from homeassistant.const import EntityCategory
+    from homeassistant.exceptions import HomeAssistantError
+    from custom_components.netgear_wax.button import NetgearRebootButton, async_setup_entry
+    coordinator._state = DeviceState(device_name="AP")
+    entry = SimpleNamespace(entry_id="test-entry")
+    coordinator.hass.data[DOMAIN] = {entry.entry_id: coordinator}
+    add = Mock()
+    await async_setup_entry(coordinator.hass, entry, add)
+    button = add.call_args.args[0][0]
+    assert isinstance(button, NetgearRebootButton)
+    assert button.unique_id == "test-mac_reboot"
+    assert button.device_class == ButtonDeviceClass.RESTART
+    assert button.entity_category == EntityCategory.CONFIG
+    assert not button.should_poll
+    client.async_reboot = AsyncMock()
+    await button.async_press()
+    client.async_reboot.assert_awaited_once()
+    client._firmware_installing = True
+    with pytest.raises(HomeAssistantError, match="firmware installation"):
+        await button.async_press()
+    assert client.async_reboot.await_count == 1
+    client._firmware_installing = False
+    client.async_reboot.side_effect = TimeoutError()
+    with pytest.raises(HomeAssistantError, match="could not be confirmed"):
+        await button.async_press()
+    assert not button._pressing
+
+
+async def test_firmware_bell_preference_does_not_hide_update_entity(coordinator):
+    from homeassistant.components import persistent_notification as pn
+    from custom_components.netgear_wax.update import NetgearFirmwareUpdate
+    coordinator._state = DeviceState(device_name="AP", firmware_version="1", firmware_update_available=True, firmware_latest_version="2")
+    coordinator._async_notify_firmware_update()
+    notifications = pn._async_get_or_create_notifications(coordinator.hass)
+    assert f"{DOMAIN}_firmware_test-entry" in notifications
+    coordinator._firmware_notifications_enabled = False
+    coordinator._async_notify_firmware_update()
+    assert f"{DOMAIN}_firmware_test-entry" not in notifications
+    assert coordinator._dismissed_firmware_versions == set()
+    assert NetgearFirmwareUpdate(coordinator, SimpleNamespace()).latest_version == "2"
+    coordinator._firmware_notifications_enabled = True
+    coordinator._async_notify_firmware_update()
+    assert f"{DOMAIN}_firmware_test-entry" in notifications
+
+
+@pytest.mark.parametrize("dismiss_all", [False, True])
+async def test_dismissed_versions_survive_new_coordinator_and_remain_per_ap(coordinator, dismiss_all):
+    from homeassistant.components import persistent_notification as pn
+    coordinator._state = DeviceState(device_name="AP", firmware_update_available=True, firmware_latest_version="V2")
+    coordinator._async_notify_firmware_update()
+    pn.async_create(coordinator.hass, "Unrelated", notification_id="unrelated")
+    if dismiss_all:
+        pn.async_dismiss_all(coordinator.hass)
+    else:
+        pn.async_dismiss(coordinator.hass, "unrelated")
+        assert not coordinator._dismissed_firmware_versions
+        pn.async_dismiss(coordinator.hass, f"{DOMAIN}_firmware_test-entry")
+    await coordinator.async_shutdown()
+    saved = coordinator._notification_store.async_save.call_args.args[0]
+    assert saved == {"dismissed_versions": ["2"]}
+    with patch("custom_components.netgear_wax.async_get_clientsession"):
+        restarted = NetgearDataUpdateCoordinator(coordinator.hass, "ap.example", 443, "admin", "pw", "test-mac", "test-entry")
+    restarted._notification_store.async_load = AsyncMock(return_value=saved)
+    restarted.client.async_get_state = AsyncMock(return_value=coordinator._state)
+    restarted.client.async_get_ssids = AsyncMock(return_value=[])
+    restarted.client.async_get_wireless_clients = AsyncMock(return_value=[])
+    restarted.client.check_for_firmware_updates = AsyncMock()
+    try:
+        await restarted._async_update_data()
+        notifications = pn._async_get_or_create_notifications(coordinator.hass)
+        assert f"{DOMAIN}_firmware_test-entry" not in notifications
+        restarted._state = DeviceState(device_name="AP", firmware_update_available=True, firmware_latest_version="3")
+        restarted._async_notify_firmware_update()
+        assert f"{DOMAIN}_firmware_test-entry" in notifications
+    finally:
+        restarted._unsub_logbook_ready()
+        await restarted.async_shutdown()
+
+
+async def test_automatic_notification_clear_does_not_persist_dismissal(coordinator):
+    from homeassistant.components import persistent_notification as pn
+    coordinator._state = DeviceState(device_name="AP", firmware_update_available=True, firmware_latest_version="2")
+    coordinator._async_notify_firmware_update()
+    coordinator._state.firmware_update_available = False
+    coordinator._async_notify_firmware_update()
+    assert not pn._async_get_or_create_notifications(coordinator.hass)
+    assert not coordinator._dismissed_firmware_versions
+    coordinator._notification_store.async_delay_save.assert_not_called()
+
+
+async def test_firmware_dismissal_storage_round_trip(coordinator):
+    """Write through HA's real Store and read it back from disk."""
+    from homeassistant.components import persistent_notification as pn
+    from homeassistant.helpers.storage import Store
+    assert asyncio.get_running_loop() is coordinator.hass.loop
+    coordinator._notification_store = Store(coordinator.hass, 1, "netgear_wax.test-dismissal")
+    coordinator._state = DeviceState(device_name="AP", firmware_update_available=True, firmware_latest_version="V2")
+    coordinator._async_notify_firmware_update()
+    pn.async_dismiss(coordinator.hass, f"{DOMAIN}_firmware_test-entry")
+    async def execute(target, *args):
+        return target(*args)
+
+    # Bare HA tests do not start its executor lifecycle; exercise real Store
+    # serialization and disk I/O with an inline executor adapter.
+    with patch.object(coordinator.hass, "async_add_executor_job", new=execute):
+        await coordinator.async_shutdown()
+        saved = await Store(coordinator.hass, 1, "netgear_wax.test-dismissal").async_load()
+    assert saved == {"dismissed_versions": ["2"]}
+    assert Path(coordinator._notification_store.path).is_file()

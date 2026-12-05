@@ -25,7 +25,8 @@ BINARY_SENSOR = "binary_sensor"
 SENSOR = "sensor"
 SWITCH = "switch"
 UPDATE = "update"
-PLATFORMS = [BINARY_SENSOR, SENSOR, SWITCH, UPDATE]
+BUTTON = "button"
+PLATFORMS = [BINARY_SENSOR, SENSOR, SWITCH, UPDATE, BUTTON]
 
 # Configuration and options
 CONF_ENABLED = "enabled"
@@ -34,6 +35,7 @@ CONF_PASSWORD = "password"
 CONF_ADDRESS = "address"
 CONF_PORT = "port"
 CONF_MAC = "mac"
+CONF_FIRMWARE_NOTIFICATIONS = "firmware_notifications"
 CONF_STATUS_INTERVAL = "status_interval"
 CONF_CLIENTS_INTERVAL = "clients_interval"
 CONF_FIRMWARE_INTERVAL = "firmware_interval"
