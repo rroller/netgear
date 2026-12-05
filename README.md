@@ -83,7 +83,13 @@ Connected Clients Sensor | Shows a count of the total number of connected client
 IP Address Sensor | Shows the device IP address
 MAC Sensor | Shows the device MAC
 
-The Update sensor reports `1` when firmware is available and `0` when the device
+The Firmware update entity appears in Home Assistant's Updates view when the AP
+reports a newer firmware version. It displays installed and available versions
+and links to the AP's web interface for installation. Reload the integration or
+restart Home Assistant after upgrading to add this entity to existing devices.
+Its visibility also follows Home Assistant's entity and update display settings.
+
+The existing Update sensor reports `1` when firmware is available and `0` when the device
 reports no update. It is unknown until a valid result is received, and retains
 the last valid result if a later response omits firmware information. Firmware
 installation is performed in the access point's web interface; this integration
