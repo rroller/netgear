@@ -818,3 +818,60 @@ async def test_login_http_errors_are_not_masked_by_missing_cookie(client, stage,
         await client.async_login()
     assert error.value.status == status
     assert client._session.post.await_count == (0 if stage == "get" else 1)
+
+
+async def test_firmware_update_entity_reports_wax610_upgrade(coordinator, client):
+    """Advertise the AP's available version through HA's native update domain."""
+    from homeassistant.components.update import UpdateDeviceClass, UpdateEntityFeature
+    from custom_components.netgear_wax.update import async_setup_entry as setup_update
+
+    coordinator._state = DeviceState(device_name="WAX610", firmware_version="V12.8.0.7")
+    entry = SimpleNamespace(entry_id="test-entry")
+    coordinator.hass.data[DOMAIN] = {entry.entry_id: coordinator}
+    add = Mock()
+    await setup_update(coordinator.hass, entry, add)
+    entity = add.call_args.args[0][0]
+    legacy = NetgearUpdateSensor(coordinator, entry, "Update")
+    client._session.post.return_value = response(state_response(
+        {"ImageAvailable": "1", "ImageVersion": "V15.0.0.18"}, version="V12.8.0.7"
+    ))
+    coordinator._state = await client.async_get_state(check_firmware=True)
+    assert entity.state == "on"
+    assert entity.installed_version == "12.8.0.7"
+    assert entity.latest_version == "15.0.0.18"
+    assert entity.device_class == UpdateDeviceClass.FIRMWARE
+    assert entity.unique_id == "test-mac_firmware"
+    assert entity.should_poll is False
+    assert UpdateEntityFeature.INSTALL not in entity.supported_features
+    assert legacy.state == 1
+
+    # A later incomplete state response must not erase a known update version.
+    client._session.post.return_value = response(state_response(version="V12.8.0.7"))
+    coordinator._state = await client.async_get_state(True)
+    assert entity.latest_version == "15.0.0.18"
+    assert entity.state == "on"
+
+    # Installing through the AP clears the update in both old and new entities.
+    client._session.post.return_value = response(state_response(
+        {"ImageAvailable": "0", "ImageVersion": "V15.0.0.18"}, version="V15.0.0.18"
+    ))
+    coordinator._state = await client.async_get_state(True)
+    assert entity.state == "off"
+    assert entity.latest_version == entity.installed_version == "15.0.0.18"
+    assert legacy.state == 0
+
+
+@pytest.mark.parametrize("version", [None, "", "0", "-"])
+async def test_firmware_update_entity_unknown_without_available_version(coordinator, client, version):
+    """Do not invent a target version if the device only supplies an update flag."""
+    from custom_components.netgear_wax.update import NetgearFirmwareUpdate
+
+    coordinator._state = DeviceState(device_name="WAX610", firmware_version="12.8.0.7")
+    entity = NetgearFirmwareUpdate(coordinator, SimpleNamespace())
+    assert entity.state is None
+    client._session.post.return_value = response(state_response(
+        {"ImageAvailable": "1", "ImageVersion": version}, version="12.8.0.7"
+    ))
+    coordinator._state = await client.async_get_state(True)
+    assert entity.latest_version is None
+    assert entity.state is None

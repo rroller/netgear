@@ -37,6 +37,7 @@ class NetgearWaxClient(NetgearClient):
         self._security_token = ""
         self._internet_connectivity_check: Optional[float] = None
         self._firmware_update_available: bool | None = None
+        self._firmware_latest_version: str | None = None
 
         _LOGGER.debug("Creating client with username %s", username)
 
@@ -135,7 +136,15 @@ class NetgearWaxClient(NetgearClient):
             available = firmware.get("ImageAvailable")
             if str(available) in ("0", "1"):
                 self._firmware_update_available = str(available) == "1"
+                if not self._firmware_update_available:
+                    self._firmware_latest_version = None
+            version = firmware.get("ImageVersion")
+            if self._firmware_update_available and isinstance(version, str):
+                version = version.strip()
+                if version not in ("", "0", "-"):
+                    self._firmware_latest_version = version
         state.firmware_update_available = self._firmware_update_available
+        state.firmware_latest_version = self._firmware_latest_version
         state.stats = {}
 
         if "stats" in monitor:

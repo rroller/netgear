@@ -24,7 +24,8 @@ CONNECTIVITY_DEVICE_CLASS = "connectivity"
 BINARY_SENSOR = "binary_sensor"
 SENSOR = "sensor"
 SWITCH = "switch"
-PLATFORMS = [BINARY_SENSOR, SENSOR, SWITCH]
+UPDATE = "update"
+PLATFORMS = [BINARY_SENSOR, SENSOR, SWITCH, UPDATE]
 
 # Configuration and options
 CONF_ENABLED = "enabled"

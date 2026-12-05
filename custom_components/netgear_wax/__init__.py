@@ -398,6 +398,10 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
     def is_firmware_update_available(self) -> bool | None:
         return self._state.firmware_update_available
 
+    def get_latest_firmware_version(self) -> str | None:
+        """Return the available firmware version reported by the access point."""
+        return self._state.firmware_latest_version
+
     def total_number_of_devices(self) -> int:
         return self._state.total_number_of_devices
 
