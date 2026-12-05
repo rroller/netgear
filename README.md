@@ -50,7 +50,7 @@ $ mv netgear_wax-main/custom_components/netgear_wax <home-assistant-install-dire
 ## Automatic discovery
 
 With Home Assistant's DHCP discovery enabled, new IPv4 devices with NETGEAR,
-WAX6xx or WAC5xx hostnames can appear under Settings → Devices & services →
+WAX6xx, WAC5xx or WBE7xx hostnames can appear under Settings → Devices & services →
 Discovered. The integration checks the HTTPS login page for a supported AP
 before offering setup, prefills its address, and asks for the local admin
 credentials. No password is guessed or copied from another AP.
@@ -59,11 +59,27 @@ Existing entries are matched by MAC address, including manually configured
 entries from older versions, so rediscovery can update their IP without adding
 duplicates. Their credentials and custom HTTPS port are preserved.
 
-Discovery depends on HA receiving DHCP observations or compatible network/device
+DHCP discovery depends on HA receiving DHCP observations or compatible network/device
 tracker data. It may miss devices across VLANs, with static IPs, renamed hostnames
 that do not match, a custom HTTPS port, or firmware with a different login page.
 You can always use manual setup. Generic NETGEAR routers/switches and unverified
 WAX2xx models are not offered as supported access points.
+
+### Find access points with static IPs
+
+Choose Add integration → Netgear WAX → **Find access points**. Enter the
+private IPv4 subnet containing the APs (for example `192.168.1.0/24`) and their
+HTTPS port. Select a found AP, then enter its administrator credentials. Add
+additional APs by running setup again. You can also choose **Enter address
+manually**.
+
+The scan does not depend on DHCP or matching hostnames. It probes only the
+subnet you submit, with at most 256 addresses and 16 concurrent requests. It
+verifies supported WAX6xx/WAC5xx/WBE7xx login pages without attempting a login,
+skips configured addresses, and stops when the flow is closed. Each probe has a
+three-second deadline and does not follow redirects. Your HA host must be able
+to reach the APs' HTTPS interfaces; routing or firewall rules can prevent
+discovery across VLANs. Other firmware login-page formats may require manual setup.
 
 # Known supported devices
 
