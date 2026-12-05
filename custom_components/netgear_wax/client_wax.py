@@ -99,6 +99,16 @@ class NetgearWaxClient(NetgearClient):
         self._lhttpdsid = lhttpdsid
         self._security_token = security_token
 
+    async def async_reboot(self):
+        """Use the same reboot command as the firmware web interface."""
+        if self.firmware_install_in_progress:
+            raise ValueError("Cannot reboot during firmware installation")
+        async with asyncio.timeout(15):
+            await self.async_post(json.dumps({"reboot": 1}), path="/reboot")
+        # Reboot invalidates the session. Authenticate again on the next poll.
+        self._lhttpdsid = ""
+        self._security_token = ""
+
     async def async_logout(self):
         """ async_logout issues a log out action for the currently auth session"""
         _LOGGER.debug("Logging out with username %s", self._username)

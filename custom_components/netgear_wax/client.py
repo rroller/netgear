@@ -96,6 +96,10 @@ class NetgearClient(abc.ABC):
         """Return whether a firmware install is being monitored."""
         return False
 
+    async def async_reboot(self):
+        """Request a reboot without waiting for the AP to return."""
+        raise NotImplementedError
+
     async def async_install_firmware(self, expected_version: str):
         """Install the device-advertised firmware and wait for its return."""
         raise NotImplementedError

@@ -80,7 +80,9 @@
           "update": "Firmware update entity enabled",
           "status_interval": "AP status interval (seconds)",
           "clients_interval": "Connected clients interval (seconds)",
-          "firmware_interval": "Firmware check interval (seconds)"
+          "firmware_interval": "Firmware check interval (seconds)",
+          "button": "Reboot button enabled",
+          "firmware_notifications": "Firmware bell notifications enabled"
         }
       }
     },

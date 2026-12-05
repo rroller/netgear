@@ -21,6 +21,7 @@ from .client import NetgearAuthenticationError
 from .client_wax import NetgearWaxClient
 from .client_names import normalize_mac
 from .const import (
+    CONF_FIRMWARE_NOTIFICATIONS,
     CONF_STATUS_INTERVAL, CONF_CLIENTS_INTERVAL, CONF_FIRMWARE_INTERVAL,
     DEFAULT_STATUS_INTERVAL, DEFAULT_CLIENTS_INTERVAL, DEFAULT_FIRMWARE_INTERVAL,
     CONF_PASSWORD,
@@ -380,6 +381,7 @@ class NetgearOptionsFlowHandler(config_entries.OptionsFlow):
                 self.options.update(user_input)
                 return await self._update_options()
         schema = {vol.Required(x, default=values.get(x, True)): bool for x in sorted(PLATFORMS)}
+        schema[vol.Required(CONF_FIRMWARE_NOTIFICATIONS, default=values.get(CONF_FIRMWARE_NOTIFICATIONS, True))] = bool
         schema.update({
             vol.Required(key, default=values.get(key, default)):
                 vol.All(vol.Coerce(int), vol.Range(min=minimum, max=maximum))

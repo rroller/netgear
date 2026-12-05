@@ -125,9 +125,11 @@ Its visibility also follows Home Assistant's entity and update display settings.
 
 Available firmware also creates a notification in Home Assistant's notification
 bell, with the device name, installed and available versions, and a link to the
-AP. Dismissing it keeps it dismissed for that version during the current
-integration session; a different advertised version or a reload can notify
-again. The notification clears when the AP reports no update is available.
+AP. Configure each AP to enable or disable firmware bell notifications (enabled
+by default). Dismissed versions stay dismissed across integration reloads and
+Home Assistant restarts; a different advertised version can notify again. This
+does not hide the Firmware update entity or prevent installation. The
+notification clears when the AP reports no update is available.
 
 The existing Update sensor reports `1` when firmware is available and `0` when the device
 reports no update. It is unknown until a valid result is received, and retains
@@ -200,3 +202,14 @@ The integration verifies the AP's MAC address before saving changes, preserving
 existing devices, entities and options. Explicitly rejected credentials also
 start Home Assistant's reauthentication flow; network outages and malformed
 responses remain connection errors rather than password prompts.
+
+
+### Reboot button
+
+Each AP has a **Reboot** button under its device controls. Pressing it restarts
+the AP and temporarily disconnects its clients. The integration sends the same
+command as the AP web interface and resumes polling normally after the AP
+returns. It does not wait for or confirm completion of the restart. An uncertain
+response is reported as an error; check the AP before trying again. Reboot is
+blocked while the integration is installing firmware. The button platform can
+be disabled in Configure independently of firmware bell notifications.

@@ -89,7 +89,7 @@ async def test_options_flow_opens_and_saves_without_assigning_config_entry(tmp_p
     assert result["step_id"] == "user"
     defaults = result["data_schema"]({})
     assert defaults == {**{platform: existing.get(platform, True) for platform in PLATFORMS},
-                        "status_interval": 60, "clients_interval": 60, "firmware_interval": 21600}
+                        "status_interval": 60, "clients_interval": 60, "firmware_interval": 21600, "firmware_notifications": True}
 
     submitted = {"sensor": True, "switch": False, "binary_sensor": False}
     saved = await flow.async_step_user(submitted)
