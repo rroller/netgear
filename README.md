@@ -85,7 +85,7 @@ MAC Sensor | Shows the device MAC
 
 The Firmware update entity appears in Home Assistant's Updates view when the AP
 reports a newer firmware version. It displays installed and available versions
-and links to the AP's web interface for installation. Reload the integration or
+and supports the **Install** action in Home Assistant. Reload the integration or
 restart Home Assistant after upgrading to add this entity to existing devices.
 Its visibility also follows Home Assistant's entity and update display settings.
 
@@ -98,9 +98,16 @@ again. The notification clears when the AP reports no update is available.
 The existing Update sensor reports `1` when firmware is available and `0` when the device
 reports no update. It is unknown until a valid result is received, and retains
 the last valid result if a later response omits firmware information. Firmware
-installation is performed in the access point's web interface; this integration
-does not install firmware. The access point needs Internet access to check
-NETGEAR's firmware server.
+installation can be started from the native Firmware update entity or the AP's
+web interface. The AP downloads the latest version it advertises from NETGEAR;
+selecting arbitrary firmware files or versions and making backups are not
+supported. Installation restarts the AP and temporarily disconnects its clients.
+HA keeps the install action in progress while monitoring download, flashing and
+the AP's return with the target version (up to 15 minutes). A timeout or lost
+connection does not resend the install command; check the AP before retrying an
+unconfirmed installation. Unloading the integration cancels local monitoring,
+but cannot stop an upgrade already running on the AP. The access point needs
+Internet access to check NETGEAR's firmware server and download the firmware.
 
 # Local development
 
