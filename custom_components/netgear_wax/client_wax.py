@@ -3,6 +3,7 @@ import json
 import logging
 import time
 from copy import deepcopy
+from http.cookies import SimpleCookie
 
 import aiohttp
 from aiohttp import hdrs
@@ -43,19 +44,30 @@ class NetgearWaxClient(NetgearClient):
         """ async_login sets the lhttpdsid and security token which are needed to issues requests """
         _LOGGER.debug("Logging in with username %s", self._username)
 
-        # Login step 1 - Get lhttpdsid cookie
+        # Older firmware supplies the session cookie before authentication.
         response: ClientResponse = await self._session.get(self._base_url)
         response.raise_for_status()
-        cookies: dict = self.get_cookies(response)
-        lhttpdsid = cookies.get("lhttpdsid")
+        lhttpdsid = self.find_lhttpdsid(response)
         if lhttpdsid is None:
-            raise ValueError("Login response did not include an lhttpdsid cookie")
+            _LOGGER.debug(
+                "No lhttpdsid on GET / (status %s, cookie names %s)",
+                response.status, self.cookie_names(response),
+            )
 
         # Login step 2 - Get security token
         data = json.dumps({"system": {"basicSettings": {"adminName": self._username, "adminPasswd": self._password}}})
         response = await self._session.post(url=self._base_url + "/socketCommunication", data=data,
-                                            cookies={"lhttpdsid": lhttpdsid})
+                                            cookies={"lhttpdsid": lhttpdsid} if lhttpdsid else None)
         response.raise_for_status()
+
+        # New firmware may issue or rotate the cookie only after login.
+        lhttpdsid = self.find_lhttpdsid(response) or lhttpdsid
+        if lhttpdsid is None:
+            _LOGGER.debug(
+                "No lhttpdsid on login POST (status %s, cookie names %s)",
+                response.status, self.cookie_names(response),
+            )
+            raise ValueError("Login response did not include an lhttpdsid cookie")
 
         # Older firmwares use a response header
         security_token = response.headers.get("security")
@@ -279,22 +291,28 @@ class NetgearWaxClient(NetgearClient):
     def get_auth_header(self) -> dict:
         return {"security": self._security_token}
 
+    @classmethod
+    def find_lhttpdsid(cls, response: ClientResponse) -> Optional[str]:
+        """Find the newest nonempty session cookie, including redirects."""
+        for item in reversed((*response.history, response)):
+            if value := cls.get_cookies(item).get("lhttpdsid"):
+                return value
+        return None
+
+    @classmethod
+    def cookie_names(cls, response: ClientResponse) -> List[str]:
+        """Return cookie names from the response chain without their values."""
+        return sorted({
+            name for item in (*response.history, response)
+            for name in cls.get_cookies(item)
+        })
+
     @staticmethod
     def get_cookies(response: ClientResponse) -> dict:
-        """
-        get_cookies
-        returns
-        a
-        dictionary
-        with the key as the cookie name and the value as the cookie value
-        for all cookies found in the response cookie header.This does not handle duplicate cookie names.
-        """
-        cookies = {}
+        """Read actual cookies without treating Set-Cookie attributes as names."""
+        cookies = {name: morsel.value for name, morsel in response.cookies.items()}
         for cookie_headers in response.headers.getall(hdrs.SET_COOKIE, ()):
-            # hdr looks like this:
-            # lhttpdsid=some_value; Path=/; HttpOnly; SameSite;
-            key_value_pairs = cookie_headers.split(";")
-            for kv_line in key_value_pairs:
-                kv_pair = kv_line.split("=", maxsplit=1)
-                cookies[kv_pair[0].strip()] = "" if len(kv_pair) <= 1 else kv_pair[1].strip()
+            parsed = SimpleCookie()
+            parsed.load(cookie_headers)
+            cookies.update({name: morsel.value for name, morsel in parsed.items()})
         return cookies

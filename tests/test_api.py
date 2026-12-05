@@ -3,6 +3,7 @@
 import asyncio
 from copy import deepcopy
 import inspect
+from http.cookies import SimpleCookie
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -34,6 +35,10 @@ def response(payload=None, *, status=200, body=None, headers=None):
     result = Mock(spec=aiohttp.ClientResponse)
     result.status = status
     result.headers = CIMultiDict(headers or {})
+    result.history = ()
+    result.cookies = SimpleCookie()
+    for header in result.headers.getall("Set-Cookie", ()):
+        result.cookies.load(header)
     result.text = AsyncMock(return_value=json.dumps(payload) if body is None else body)
     if status >= 400:
         result.raise_for_status.side_effect = aiohttp.ClientResponseError(
@@ -734,3 +739,82 @@ async def test_reload_uses_home_assistant_entry_lifecycle():
     entry = SimpleNamespace(entry_id="test-entry")
     await async_reload_entry(hass, entry)
     reload_entry.assert_awaited_once_with(entry.entry_id)
+
+
+@pytest.mark.parametrize("token_location", ["header", "body"])
+@pytest.mark.parametrize("cookie_location", ["get", "get_redirect", "post", "post_redirect", "rotated_get", "rotated_post", "parsed_only"])
+async def test_login_accepts_session_cookies_across_response_chains(client, cookie_location, token_location):
+    """Old and new firmware may issue or rotate cookies before or after login."""
+    before = response({})
+    login = response(
+        {"system": {"security_token": "new-token"}} if token_location == "body" else {},
+        headers={"security": "new-token"} if token_location == "header" else {},
+    )
+    issued = response(headers={"Set-Cookie": "lhttpdsid=new-cookie; Path=/; HttpOnly; SameSite=Strict"})
+    old = response(headers={"Set-Cookie": "lhttpdsid=prior-cookie; Path=/"})
+    if cookie_location == "get":
+        before = issued
+    elif cookie_location == "get_redirect":
+        before.history = (issued,)
+    elif cookie_location == "post":
+        login.headers.add("Set-Cookie", "lhttpdsid=new-cookie; Path=/")
+    elif cookie_location == "post_redirect":
+        login.history = (issued,)
+    elif cookie_location == "rotated_get":
+        before = issued
+        before.history = (old,)
+    elif cookie_location == "rotated_post":
+        before = old
+        login.history = (old,)
+        login.headers.add("Set-Cookie", "lhttpdsid=new-cookie; Path=/")
+    else:
+        # Exercise aiohttp's parsed cookies without relying on raw headers.
+        login.cookies["lhttpdsid"] = "new-cookie"
+    client._session.get.return_value = before
+    client._session.post.side_effect = [login, response({"status": 0})]
+    await client.async_login()
+    assert client.get_auth_cookie() == {"lhttpdsid": "new-cookie"}
+    assert client.get_auth_header() == {"security": "new-token"}
+    sent = client._session.post.call_args.kwargs["cookies"]
+    expected = (
+        {"lhttpdsid": "new-cookie"} if cookie_location in ("get", "get_redirect", "rotated_get")
+        else {"lhttpdsid": "prior-cookie"} if cookie_location == "rotated_post" else None
+    )
+    assert sent == expected
+    await client.check_for_firmware_updates()
+    assert client._session.post.call_args.kwargs["cookies"] == {"lhttpdsid": "new-cookie"}
+    assert client._session.post.call_args.kwargs["headers"] == {"security": "new-token"}
+
+
+@pytest.mark.parametrize("cookie_header", ["other=private-value; Path=/; HttpOnly", "lhttpdsid=; Path=/"])
+async def test_login_requires_nonempty_cookie_after_post_without_logging_values(client, caplog, cookie_header):
+    """Missing cookies fail after POST and diagnostic logs contain names only."""
+    client._session.get.return_value = response(headers={"Set-Cookie": cookie_header})
+    client._session.post.return_value = response(
+        {"system": {"security_token": "private-token"}},
+        headers={"Set-Cookie": cookie_header},
+    )
+    with caplog.at_level("DEBUG", logger="custom_components.netgear_wax"):
+        with pytest.raises(ValueError, match="lhttpdsid cookie"):
+            await client.async_login()
+    client._session.post.assert_awaited_once()
+    assert client._session.post.call_args.kwargs["cookies"] is None
+    assert "No lhttpdsid on GET /" in caplog.text
+    assert "No lhttpdsid on login POST" in caplog.text
+    assert "private-value" not in caplog.text
+    assert "private-token" not in caplog.text
+    assert "Path" not in caplog.text
+    assert "HttpOnly" not in caplog.text
+    assert client.get_auth_cookie() == {"lhttpdsid": "old-cookie"}
+
+
+@pytest.mark.parametrize("stage", ["get", "post"])
+@pytest.mark.parametrize("status", [401, 403, 500])
+async def test_login_http_errors_are_not_masked_by_missing_cookie(client, stage, status):
+    """Cookie fallback must not conceal rejected logins or device HTTP errors."""
+    client._session.get.return_value = response(status=status if stage == "get" else 200)
+    client._session.post.return_value = response(status=status)
+    with pytest.raises(aiohttp.ClientResponseError) as error:
+        await client.async_login()
+    assert error.value.status == status
+    assert client._session.post.await_count == (0 if stage == "get" else 1)
