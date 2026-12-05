@@ -47,6 +47,24 @@ $ mv netgear_wax-main/custom_components/netgear_wax <home-assistant-install-dire
     3. **Address**: Your device IP address
     4. **Port**: Your device port, typical `443`
 
+## Automatic discovery
+
+With Home Assistant's DHCP discovery enabled, new IPv4 devices with NETGEAR,
+WAX6xx or WAC5xx hostnames can appear under Settings → Devices & services →
+Discovered. The integration checks the HTTPS login page for a supported AP
+before offering setup, prefills its address, and asks for the local admin
+credentials. No password is guessed or copied from another AP.
+
+Existing entries are matched by MAC address, including manually configured
+entries from older versions, so rediscovery can update their IP without adding
+duplicates. Their credentials and custom HTTPS port are preserved.
+
+Discovery depends on HA receiving DHCP observations or compatible network/device
+tracker data. It may miss devices across VLANs, with static IPs, renamed hostnames
+that do not match, a custom HTTPS port, or firmware with a different login page.
+You can always use manual setup. Generic NETGEAR routers/switches and unverified
+WAX2xx models are not offered as supported access points.
+
 # Known supported devices
 
 * WAX-610

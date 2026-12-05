@@ -1,5 +1,6 @@
 {
   "config": {
+    "flow_title": "Netgear access point ({name})",
     "step": {
       "user": {
         "title": "Add Netgear WAX Access Point",
@@ -14,11 +15,15 @@
     },
     "error": {
       "auth": "The access point rejected the login. Check the local administrator username and password.",
+      "wrong_device": "The address now belongs to a different device. Check the access point address and try again.",
       "cannot_connect": "Unable to communicate with the access point. Check the address, port, and network connection. Enable debug logging for details.",
       "invalid_response": "The access point returned an unexpected response. Its firmware or API may be incompatible. Enable debug logging for details."
     },
     "abort": {
-      "single_instance_allowed": "Only a single instance is allowed."
+      "single_instance_allowed": "Only a single instance is allowed.",
+      "already_configured": "This access point is already configured.",
+      "not_supported": "The discovered device is not a supported Netgear access point.",
+      "cannot_connect": "Unable to reach the discovered access point. You can add it manually."
     }
   },
   "options": {
