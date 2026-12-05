@@ -8,16 +8,26 @@
     "@rroller"
   ],
   "config_flow": true,
-  "dhcp": [
-    {"hostname": "netgear*"},
-    {"hostname": "wax6*"},
-    {"hostname": "wac5*"},
-    {"registered_devices": true}
+  "dependencies": [
+    "persistent_notification"
   ],
-  "dependencies": ["persistent_notification"],
+  "dhcp": [
+    {
+      "hostname": "netgear*"
+    },
+    {
+      "hostname": "wax6*"
+    },
+    {
+      "hostname": "wac5*"
+    },
+    {
+      "registered_devices": true
+    }
+  ],
   "documentation": "https://github.com/rroller/netgear",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/rroller/netgear/issues",
   "requirements": [],
-  "version": "0.1.27"
+  "version": "0.1.28"
 }
