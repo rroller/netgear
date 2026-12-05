@@ -104,6 +104,8 @@ class NetgearTotalDevicesSensor(NetgearSensor):
         answers which AP a client is currently associated with.
         """
         return {
+            "clients_last_updated": self._coordinator.clients_last_updated,
+            "clients_update_failed": self._coordinator.clients_update_failed,
             "connected_clients": [
                 {
                     "mac_address": client.mac_address,

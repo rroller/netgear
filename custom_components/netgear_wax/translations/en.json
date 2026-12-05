@@ -30,6 +30,24 @@
         "data": {
           "address": "Access point"
         }
+      },
+      "reconfigure": {
+        "title": "Reconfigure access point",
+        "description": "Change the connection. Leave the password empty to keep it. The access point MAC must match.",
+        "data": {
+          "username": "Username",
+          "password": "Password",
+          "address": "Address",
+          "port": "HTTPS port"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Authenticate access point",
+        "description": "Enter the access point administrator credentials.",
+        "data": {
+          "username": "Username",
+          "password": "Password"
+        }
       }
     },
     "error": {
@@ -59,9 +77,15 @@
           "binary_sensor": "Binary sensor enabled",
           "sensor": "Sensor enabled",
           "switch": "Switch enabled",
-          "update": "Firmware update entity enabled"
+          "update": "Firmware update entity enabled",
+          "status_interval": "AP status interval (seconds)",
+          "clients_interval": "Connected clients interval (seconds)",
+          "firmware_interval": "Firmware check interval (seconds)"
         }
       }
+    },
+    "error": {
+      "interval_too_short": "This interval must be at least the AP status interval."
     }
   }
 }

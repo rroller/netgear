@@ -1,5 +1,7 @@
 """Firmware regression tests using real HA classes and mocked device responses."""
 
+from custom_components.netgear_wax.client import NetgearAuthenticationError
+
 import asyncio
 from copy import deepcopy
 import inspect
@@ -173,7 +175,7 @@ async def test_http_errors_propagate_without_parsing_html(client, status):
         status=status, body="<html>Error</html>"
     )
     client.async_login = AsyncMock()
-    with pytest.raises(aiohttp.ClientResponseError):
+    with pytest.raises(NetgearAuthenticationError if status == 401 else aiohttp.ClientResponseError):
         await client.check_for_firmware_updates()
     assert client._session.post.await_count <= 2
 
@@ -818,9 +820,11 @@ async def test_login_http_errors_are_not_masked_by_missing_cookie(client, stage,
     """Cookie fallback must not conceal rejected logins or device HTTP errors."""
     client._session.get.return_value = response(status=status if stage == "get" else 200)
     client._session.post.return_value = response(status=status)
-    with pytest.raises(aiohttp.ClientResponseError) as error:
+    expected = NetgearAuthenticationError if stage == "post" and status in (401, 403) else aiohttp.ClientResponseError
+    with pytest.raises(expected) as error:
         await client.async_login()
-    assert error.value.status == status
+    if expected is aiohttp.ClientResponseError:
+        assert error.value.status == status
     assert client._session.post.await_count == (0 if stage == "get" else 1)
 
 
@@ -1146,3 +1150,88 @@ async def test_first_refresh_does_not_create_device_registry_entry(coordinator, 
         await coordinator._async_update_data()
     assert not registry.devices
     update.assert_not_called()
+
+
+async def test_client_poll_cadence_and_failed_list_preservation(coordinator, client):
+    """A failed optional list never disconnects clients or fails AP status."""
+    client.check_for_firmware_updates = AsyncMock()
+    client.async_get_state = AsyncMock(return_value=DeviceState(device_name="AP"))
+    previous = [Mock(mac_address="00:11:22:33:44:55")]
+    client.async_get_wireless_clients = AsyncMock(side_effect=[previous, TimeoutError(), []])
+    coordinator._clients_interval = 300
+    with patch("custom_components.netgear_wax.time.monotonic", return_value=100):
+        await coordinator._async_update_data()
+    with patch("custom_components.netgear_wax.time.monotonic", return_value=160):
+        await coordinator._async_update_data()
+    assert client.async_get_wireless_clients.await_count == 1
+    with patch("custom_components.netgear_wax.time.monotonic", return_value=400):
+        await coordinator._async_update_data()
+    assert coordinator.get_wireless_clients() == previous
+    with patch("custom_components.netgear_wax.time.monotonic", return_value=460):
+        await coordinator._async_update_data()
+    assert client.async_get_wireless_clients.await_count == 2
+    with patch("custom_components.netgear_wax.time.monotonic", return_value=700):
+        await coordinator._async_update_data()
+    assert coordinator.get_wireless_clients() == []
+
+
+@pytest.mark.parametrize("method", ["check_for_firmware_updates", "async_get_state", "async_get_wireless_clients"])
+async def test_rejected_credentials_trigger_ha_reauth(coordinator, client, method):
+    from homeassistant.exceptions import ConfigEntryAuthFailed
+    client.check_for_firmware_updates = AsyncMock()
+    client.async_get_state = AsyncMock(return_value=DeviceState())
+    setattr(client, method, AsyncMock(side_effect=NetgearAuthenticationError("Rejected")))
+    with pytest.raises(ConfigEntryAuthFailed):
+        await coordinator._async_update_data()
+
+
+@pytest.mark.parametrize("code", [26, 27])
+async def test_login_device_rejection_without_cookie_is_auth_failure(client, code):
+    client._session.get.return_value = response()
+    client._session.post.return_value = response({"status": 1, "data": {"err_code": code}})
+    with pytest.raises(NetgearAuthenticationError):
+        await client.async_login()
+
+
+async def test_overlapping_refreshes_are_serialized(coordinator, client):
+    """A second refresh cannot interleave requests in the AP session."""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    active = 0
+    maximum = 0
+
+    async def state(**kwargs):
+        nonlocal active, maximum
+        active += 1
+        maximum = max(maximum, active)
+        entered.set()
+        await release.wait()
+        active -= 1
+        return DeviceState(stats={})
+
+    client.async_get_state = AsyncMock(side_effect=state)
+    client.check_for_firmware_updates = AsyncMock()
+    first = asyncio.create_task(coordinator._async_update_data())
+    await entered.wait()
+    second = asyncio.create_task(coordinator._async_update_data())
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(first, second)
+    assert maximum == 1
+    assert client.async_get_state.await_count == 2
+
+
+async def test_initial_auth_failure_surfaces_after_background_refresh(setup_env):
+    """The startup retry cache must preserve HA's reauthentication signal."""
+    from homeassistant.exceptions import ConfigEntryAuthFailed
+    hass, entry = setup_env
+    with pytest.raises(ConfigEntryNotReady):
+        await async_setup_entry(hass, entry)
+    coordinator = FakeCoordinator.instances[0]
+    coordinator.last_update_success = False
+    coordinator.last_exception = ConfigEntryAuthFailed("Rejected")
+    coordinator.release.set()
+    with pytest.raises(ConfigEntryAuthFailed):
+        await async_setup_entry(hass, entry)
+    coordinator.async_stop.assert_awaited_once()
+    assert entry.entry_id not in hass.data[DOMAIN]["pending_setup"]

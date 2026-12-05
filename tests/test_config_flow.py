@@ -88,10 +88,26 @@ async def test_options_flow_opens_and_saves_without_assigning_config_entry(tmp_p
     assert result["type"] == "form"
     assert result["step_id"] == "user"
     defaults = result["data_schema"]({})
-    assert defaults == {platform: existing.get(platform, True) for platform in PLATFORMS}
+    assert defaults == {**{platform: existing.get(platform, True) for platform in PLATFORMS},
+                        "status_interval": 60, "clients_interval": 60, "firmware_interval": 21600}
 
     submitted = {"sensor": True, "switch": False, "binary_sensor": False}
     saved = await flow.async_step_user(submitted)
     assert saved["type"] == "create_entry"
     assert saved["data"] == {**existing, **submitted}
     assert entry.options == existing
+
+
+async def test_options_reject_faster_secondary_polling(tmp_path):
+    from homeassistant.core import HomeAssistant
+    entry = SimpleNamespace(entry_id="poll-entry", options={}, data={"username": "admin"})
+    flow = NetgearFlowHandler.async_get_options_flow(entry)
+    flow.hass = HomeAssistant(str(tmp_path))
+    flow.hass.config_entries = SimpleNamespace(async_get_known_entry=Mock(return_value=entry))
+    flow.handler = entry.entry_id
+    result = await flow.async_step_user({"status_interval": 120, "clients_interval": 60})
+    assert result["errors"] == {"clients_interval": "interval_too_short"}
+    assert entry.options == {}
+    assert result["data_schema"]({})["status_interval"] == 120
+    with pytest.raises(Exception):
+        result["data_schema"]({"status_interval": 0})

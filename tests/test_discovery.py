@@ -302,3 +302,61 @@ async def test_scan_skips_existing_entry_addresses(discovery_env):
         await start_scan(hass)
         await hass.async_block_till_done(wait_background_tasks=True)
     probe.assert_awaited_once_with("192.0.2.2", 8443)
+
+
+@pytest.mark.parametrize("source", ["reconfigure", "reauth"])
+@pytest.mark.parametrize("matched", [True, False])
+async def test_connection_edit_preserves_existing_entry(discovery_env, source, matched):
+    hass, _, _ = discovery_env
+    kwargs = {"subentries_data": []} if "subentries_data" in inspect.signature(ConfigEntry).parameters else {}
+    original = {"mac": MAC, "address": "192.0.2.1", "port": "443", "username": "admin", "password": "old"}
+    entry = ConfigEntry(data=original, discovery_keys=MappingProxyType({}), domain=DOMAIN,
+                        minor_version=1, options={"sensor": False}, source="user", title="AP",
+                        unique_id=MAC, version=1, **kwargs)
+    hass.config_entries._entries[entry.entry_id] = entry
+    with (patch.object(NetgearFlowHandler, "_test_credentials", new=AsyncMock(return_value={
+            "mac": MAC if matched else "11:22:33:44:55:66", "name": "AP"})) as credentials,
+          patch.object(hass.config_entries, "async_schedule_reload") as reload):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": source, "entry_id": entry.entry_id},
+            data=original if source == "reauth" else None)
+        assert result["type"] == "form"
+        submitted = {"username": "admin", "password": "new"} if source == "reauth" else {
+            "username": "admin", "address": "192.0.2.2", "port": 8443}
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], submitted)
+        if matched:
+            assert result["type"] == "abort"
+            assert result["reason"] == ("reauth_successful" if source == "reauth" else "reconfigure_successful")
+            assert entry.data["password"] == ("new" if source == "reauth" else "old")
+            assert entry.data["address"] == ("192.0.2.1" if source == "reauth" else "192.0.2.2")
+            reload.assert_called_once_with(entry.entry_id)
+        else:
+            assert result["errors"] == {"base": "wrong_device"}
+            assert dict(entry.data) == original
+            reload.assert_not_called()
+        assert entry.options == {"sensor": False}
+        assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+
+
+@pytest.mark.parametrize("error", ["auth", "cannot_connect", "invalid_response"])
+async def test_failed_reconfiguration_never_saves_credentials(discovery_env, error):
+    hass, _, _ = discovery_env
+    kwargs = {"subentries_data": []} if "subentries_data" in inspect.signature(ConfigEntry).parameters else {}
+    original = {"mac": MAC, "address": "192.0.2.1", "port": 443, "username": "admin", "password": "old"}
+    entry = ConfigEntry(data=original, discovery_keys=MappingProxyType({}), domain=DOMAIN,
+                        minor_version=1, options={}, source="user", title="AP", unique_id=MAC, version=1, **kwargs)
+    hass.config_entries._entries[entry.entry_id] = entry
+
+    async def reject(flow, *args):
+        flow._errors["base"] = error
+        return None
+
+    with patch.object(NetgearFlowHandler, "_test_credentials", new=reject):
+        result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "reconfigure", "entry_id": entry.entry_id})
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {
+            "address": "192.0.2.2", "port": 8443, "username": "other", "password": "rejected"})
+    assert result["errors"] == {"base": error}
+    assert dict(entry.data) == original
+    password_field = next(key for key in result["data_schema"].schema if key.schema == "password")
+    import voluptuous as vol
+    assert password_field.default is vol.UNDEFINED
