@@ -1,0 +1,243 @@
+"""Experimental read-only WAX220 V1.0.3.6 management adapter."""
+
+import ast
+import json
+import re
+from html import unescape
+from html.parser import HTMLParser
+
+import aiohttp
+from yarl import URL
+
+from .client import DeviceState, NetgearAuthenticationError, NetgearClient, WirelessClient
+from .client_names import normalize_mac
+
+
+class _SessionExpired(Exception):
+    """The current session must be renewed before another read."""
+
+
+def _js_string(document, name):
+    """Read a string literal without evaluating firmware JavaScript."""
+    match = re.search(r"\b" + re.escape(name) + r'''\s*=\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')''', document)
+    if not match or "<%" in match[1]:
+        raise ValueError("WAX220 page is missing an expected field")
+    try:
+        value = ast.literal_eval(match[1].replace(r"\/", "/"))
+    except (ValueError, SyntaxError) as error:
+        raise ValueError("Invalid WAX220 string field") from error
+    return value
+
+
+def _token(document):
+    match = re.search(r'''\banticsrf\s*:\s*['"]([^'"<>\s]+)['"]''', document)
+    if not match:
+        raise ValueError("WAX220 page is missing an anti-CSRF token")
+    return match[1]
+
+
+class _Identity(HTMLParser):
+    def __init__(self, document):
+        super().__init__(convert_charrefs=True)
+        self.fields = {}
+        self._field = None
+        self.feed(document)
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "td":
+            field = attrs.get("myid")
+            self._field = field if field in {"lan1_mac_text", "lan_mac_text", "Device_Serial_Number_text"} else None
+            if self._field:
+                self.fields[self._field] = ""
+
+    def handle_data(self, data):
+        if self._field:
+            self.fields[self._field] += data
+
+    def handle_endtag(self, tag):
+        if tag == "td":
+            self._field = None
+
+
+class NetgearWax220Client(NetgearClient):
+    """Read the stock HTTPS UI; do not expose unverified write operations."""
+
+    supports_firmware = False
+    supports_reboot = False
+    supports_ssid_control = False
+
+    def __init__(self, username, password, address, port, session):
+        self._username = username
+        self._password = password
+        self._base_url = URL.build(scheme="https", host=address, port=int(port))
+        self._session = session
+        self._cookies = {}
+        self._logged_in = False
+        self._state = None
+        self._client_count = None
+
+    async def _request(self, path, data=None, login=False):
+        url = self._base_url.join(URL(unescape(path)))
+        if url.origin() != self._base_url.origin() or url.user is not None:
+            raise ValueError("WAX220 request points outside the selected device")
+        method = self._session.get if data is None else self._session.post
+        kwargs = {"cookies": self._cookies.copy(), "allow_redirects": False,
+                  "timeout": aiohttp.ClientTimeout(total=10)}
+        if data is not None:
+            kwargs["data"] = data
+        async with method(url, **kwargs) as response:
+            if response.status in (401, 403):
+                if self._logged_in:
+                    raise _SessionExpired
+                raise NetgearAuthenticationError("WAX220 rejected authentication")
+            if response.status in (301, 302, 303, 307, 308):
+                location = url.join(URL(response.headers.get("Location", "/")))
+                if location.origin() == self._base_url.origin() and location.path in ("/", "/sysauth.htm"):
+                    raise _SessionExpired
+                raise ValueError("Unexpected WAX220 redirect")
+            response.raise_for_status()
+            if response.status != 200:
+                raise ValueError("Unexpected WAX220 response")
+            self._cookies.update({name: morsel.value for name, morsel in response.cookies.items()})
+            body = bytearray()
+            while len(body) <= 1048576:
+                chunk = await response.content.read(min(8192, 1048577 - len(body)))
+                if not chunk:
+                    break
+                body.extend(chunk)
+            if len(body) > 1048576:
+                raise ValueError("WAX220 response exceeded size limit")
+            document = body.decode("utf-8-sig", errors="replace")
+            if not login and "redirect_flag" in document:
+                if _js_string(document, "page").lstrip("/") == "sysauth.htm":
+                    raise _SessionExpired
+                raise ValueError("Unexpected WAX220 page redirect")
+            if not login and ("password_plain_text" in document or 'src="script/login.js"' in document):
+                raise _SessionExpired
+            return document
+
+    async def async_login(self):
+        self._logged_in = False
+        self._cookies.clear()
+        try:
+            await self._request("/sysauth.htm", login=True)
+            script = await self._request("/script/login.js", login=True)
+            ts = _js_string(script, "ts")
+            path = URL("/sso_login.cgi").with_query("sysauth.htm timestamp=" + ts)
+            result = json.loads(await self._request(str(path), data={
+                "anticsrf": _token(script), "submitType": "sso_login",
+                "username": self._username, "password": self._password,
+            }, login=True))
+            status = str(result.get("status")) if isinstance(result, dict) else None
+            if status in ("2", "3"):
+                raise NetgearAuthenticationError("WAX220 rejected credentials or temporarily locked login")
+            if status == "1":
+                raise ValueError("WAX220 already has an administrator session; log out of its web UI")
+            if status != "0":
+                raise ValueError("Unexpected WAX220 login response")
+            self._logged_in = True
+        except _SessionExpired as error:
+            raise ValueError("WAX220 login flow returned an unexpected redirect") from error
+
+    async def _authenticated_read(self, operation):
+        if not self._logged_in:
+            await self.async_login()
+        try:
+            return await operation()
+        except _SessionExpired:
+            await self.async_login()
+            try:
+                return await operation()
+            except _SessionExpired as error:
+                self._logged_in = False
+                raise ValueError("WAX220 session could not be established") from error
+
+    async def async_logout(self):
+        if not self._logged_in:
+            return
+        try:
+            await self._request("/LGO_logout.htm", login=True)
+        except _SessionExpired:
+            pass
+        finally:
+            self._logged_in = False
+            self._cookies.clear()
+
+    async def async_get_state(self, check_firmware=False):
+        return await self._authenticated_read(self._read_state)
+
+    async def _read_state(self):
+        document = await self._request("/device_status.htm")
+        script = await self._request("/script/device_status.js")
+        model = _js_string(script, "model_name")
+        if model != "WAX220":
+            raise ValueError("The selected device is not a WAX220")
+        fields = _Identity(document).fields
+        mac = normalize_mac(fields.get("lan_mac_text", "") or fields.get("lan1_mac_text", ""))
+        firmware = _js_string(script, "firmwareversion").strip()
+        if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac) or not firmware:
+            raise ValueError("WAX220 status is missing device identity")
+        self._state = DeviceState(
+            model=model, device_name=_js_string(script, "devicename") or model,
+            serial_number=fields.get("Device_Serial_Number_text", "").strip(),
+            mac_address=mac, firmware_version=firmware, total_number_of_devices=self._client_count, stats={},
+        )
+        return self._state
+
+    async def async_get_ssids(self):
+        return []
+
+    async def async_get_wireless_clients(self, radios):
+        return await self._authenticated_read(self._read_clients)
+
+    async def _read_clients(self):
+        script = await self._request("/script/wireless_connections.js")
+        match = re.search(r'''\burl\s*:\s*['"]([^'"<>]+)['"]''', script)
+        if not match:
+            raise ValueError("WAX220 client request URL is missing")
+        path = unescape(match[1])
+        if self._base_url.join(URL(path)).path != "/apply.cgi":
+            raise ValueError("WAX220 client request URL is unsupported")
+        result = json.loads(await self._request(path, data={"anticsrf": _token(script), "submitType": "get_lan_dev"}))
+        if not isinstance(result, dict) or not isinstance(result.get("wifinets"), list):
+            raise ValueError("WAX220 client response is missing wireless networks")
+        clients = {}
+        for radio in result["wifinets"]:
+            # The stock UI skips absent radios and records with no device.
+            if radio is None or isinstance(radio, dict) and radio.get("device") == "":
+                continue
+            if not isinstance(radio, dict) or not isinstance(radio.get("networks"), list):
+                raise ValueError("WAX220 wireless network data is incomplete")
+            if radio.get("opmode") in ("sta", "wds_sta", "wds_bridge"):
+                continue
+            if radio.get("opmode") not in ("ap", "wds_ap", "sta_ap"):
+                raise ValueError("WAX220 wireless operating mode is unsupported")
+            for network in radio["networks"]:
+                if not isinstance(network, dict) or "up" not in network:
+                    raise ValueError("WAX220 wireless network state is incomplete")
+                if str(network["up"]).lower() != "true" or network.get("bssid") == "00:00:00:00:00:00" or not network.get("ssid") or str(network.get("nawds")) == "1" or "sta_ap_2" in network.get("networkname", ""):
+                    continue
+                associations = network.get("assoclist")
+                if not isinstance(associations, dict):
+                    raise ValueError("WAX220 association list is incomplete")
+                for station in associations.values():
+                    if not isinstance(station, dict):
+                        raise ValueError("WAX220 client record is invalid")
+                    mac = normalize_mac(station.get("mac", ""))
+                    if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
+                        raise ValueError("WAX220 client MAC is invalid")
+                    clients[mac] = WirelessClient(
+                        mac_address=mac, ip_address=station.get("ipaddr") or "", hostname=station.get("hostname") or "",
+                        ssid=network["ssid"], radio=radio.get("device", ""), operating_system="", mode=radio.get("opmode", ""),
+                    )
+        self._client_count = len(clients)
+        if self._state is not None:
+            self._state.total_number_of_devices = self._client_count
+        return list(clients.values())
+
+    async def async_enable_ssid(self, ssids, enable):
+        raise NotImplementedError("WAX220 SSID controls are not verified")
+
+    async def check_for_firmware_updates(self):
+        """Firmware checks are not supported by this adapter."""
