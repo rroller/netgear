@@ -1430,3 +1430,31 @@ async def test_wax220_constructor_selects_the_correct_client(coordinator):
     finally:
         entry._unsub_logbook_ready()
         await entry.async_shutdown()
+
+
+@pytest.mark.parametrize("family,client_name,model", [("wax214", "NetgearWax214Client", "WAX214"), ("wax214v2", "NetgearWax214V2Client", "WAX214v2")])
+async def test_wax214_revisions_select_correct_adapter(coordinator, family, client_name, model):
+    with (patch("custom_components.netgear_wax.async_get_clientsession"),
+          patch(f"custom_components.netgear_wax.{client_name}") as factory,
+          patch("custom_components.netgear_wax.NetgearWaxClient") as wax):
+        entry = NetgearDataUpdateCoordinator(coordinator.hass, "192.0.2.10", 443, "admin", "secret", "test-mac", "wax214-entry", device_type=family)
+    try:
+        factory.assert_called_once()
+        wax.assert_not_called()
+        assert entry.get_configuration_url() == "https://192.0.2.10:443"
+    finally:
+        entry._unsub_logbook_ready()
+        await entry.async_shutdown()
+
+
+async def test_original_wax214_coordinator_never_issues_firmware_commands(coordinator):
+    from tests.test_wax214 import make_client, response, login_response, STATUS
+    adapter = make_client([response(STATUS), response({"wifinets": []}), response({"info": []})], [login_response()])
+    coordinator.client = adapter
+    coordinator._device_type = "wax214"
+    adapter.check_for_firmware_updates = AsyncMock()
+    await coordinator._async_update_data()
+    adapter.check_for_firmware_updates.assert_not_called()
+    assert coordinator.get_model() == "WAX214"
+    assert coordinator.total_number_of_devices() == 0
+    assert coordinator.get_firmware_version() == "2.1.1.3"

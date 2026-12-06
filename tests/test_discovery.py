@@ -362,7 +362,7 @@ async def test_failed_reconfiguration_never_saves_credentials(discovery_env, err
     assert password_field.default is vol.UNDEFINED
 
 
-@pytest.mark.parametrize("family,model,client_name,port", [("wac104", "WAC104", "NetgearWac104Client", "80"), ("wax220", "WAX220", "NetgearWax220Client", "443")])
+@pytest.mark.parametrize("family,model,client_name,port", [("wac104", "WAC104", "NetgearWac104Client", "80"), ("wax220", "WAX220", "NetgearWax220Client", "443"), ("wax214", "WAX214", "NetgearWax214Client", "443"), ("wax214v2", "WAX214v2", "NetgearWax214V2Client", "443")])
 async def test_manual_setup_uses_and_saves_selected_family(discovery_env, family, model, client_name, port):
     hass, _, _ = discovery_env
     client = Mock()
