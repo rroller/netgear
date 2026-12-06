@@ -213,3 +213,33 @@ returns. It does not wait for or confirm completion of the restart. An uncertain
 response is reported as an error; check the AP before trying again. Reboot is
 blocked while the integration is installing firmware. The button platform can
 be disabled in Configure independently of firmware bell notifications.
+
+### Experimental WAC104 support
+
+WAC104 devices use a different management interface from WAX/WAC5xx devices.
+For WAC104, choose **Enter manually**, select **WAC104 (experimental, HTTP,
+read-only)** as the device family, and enter its IP address, local administrator
+credentials and HTTP port (normally **80**, replacing the form's default 443).
+The adapter uses HTTP Basic authentication; credentials are sent without
+transport encryption. Configure it only on a trusted local network. There is
+no automatic HTTPS-to-HTTP fallback for existing entries.
+
+This compatibility attempt is based on inspection of NETGEAR's public
+**WAC104 V1.0.4.21** firmware and synthetic test responses. It has **not been
+validated on a physical WAC104**. It reads the AP name, Ethernet MAC, serial
+number, installed firmware and wireless-client table. Client IP addresses are
+left empty when the firmware does not provide them. The connected-client count
+reflects that wireless table, not wired devices. Before the first successful
+client read, the count is unknown.
+
+SSID switches, reboot, traffic/utilization sensors, firmware availability and
+firmware installation are not exposed for WAC104. Other firmware versions or
+page layouts may require follow-up changes. WAC104 setup is manual; DHCP
+verification and Find access points currently remain limited to the existing
+HTTPS device families. Reconfigure and reauthentication retain the selected
+family and MAC-based identity.
+
+For issue #25 testing, report the installed firmware version, whether manual
+setup completes, and whether the device information and wireless-client list
+match its web UI. Do not include passwords, Authorization headers, cookies or
+full browser captures containing credentials.

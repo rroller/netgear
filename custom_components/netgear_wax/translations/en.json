@@ -4,12 +4,13 @@
     "step": {
       "user": {
         "title": "Add Netgear WAX Access Point",
-        "description": "Select an access point setup method or enter credentials for a discovered AP.",
+        "description": "Select an access point setup method or enter credentials for a discovered AP. For WAC104, select its device family and HTTP port (usually 80). HTTP Basic authentication sends credentials without encryption. Use only on a trusted local network.",
         "data": {
           "username": "Username",
           "password": "Password",
           "address": "Address",
-          "port": "Port"
+          "port": "Port",
+          "device_type": "Device family"
         },
         "menu_options": {
           "scan": "Find access points",

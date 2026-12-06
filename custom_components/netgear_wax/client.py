@@ -57,6 +57,10 @@ class NetgearAuthenticationError(ValueError):
 class NetgearClient(abc.ABC):
     """ NetgearWaxClient is the client for accessing Netgear WAX access points """
 
+    supports_firmware = True
+    supports_reboot = True
+    supports_ssid_control = True
+
     def __init__(self) -> None:
         pass
 

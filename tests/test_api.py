@@ -1374,3 +1374,33 @@ async def test_firmware_dismissal_storage_round_trip(coordinator):
         saved = await Store(coordinator.hass, 1, "netgear_wax.test-dismissal").async_load()
     assert saved == {"dismissed_versions": ["2"]}
     assert Path(coordinator._notification_store.path).is_file()
+
+
+async def test_wac104_coordinator_reads_without_firmware_commands(coordinator):
+    from custom_components.netgear_wax.client_wac104 import NetgearWac104Client
+    from tests.test_wac104 import make_client, STATUS, HEADER
+    adapter = make_client(["Model=WAC104\n", STATUS, HEADER + "</table>"])
+    assert isinstance(adapter, NetgearWac104Client)
+    coordinator.client = adapter
+    coordinator._device_type = "wac104"
+    adapter.check_for_firmware_updates = AsyncMock()
+    await coordinator._async_update_data()
+    adapter.check_for_firmware_updates.assert_not_called()
+    assert coordinator.get_model() == "WAC104"
+    assert coordinator.total_number_of_devices() == 0
+    assert coordinator.get_firmware_version() == "V1.0.4.21"
+    assert coordinator.get_configuration_url() == "http://ap.example:443"
+
+
+async def test_wac104_constructor_selects_its_client(coordinator):
+    with (patch("custom_components.netgear_wax.async_get_clientsession"),
+          patch("custom_components.netgear_wax.NetgearWac104Client") as wac,
+          patch("custom_components.netgear_wax.NetgearWaxClient") as wax):
+        entry = NetgearDataUpdateCoordinator(coordinator.hass, "192.0.2.10", 80, "admin", "secret", "test-mac", "wac-entry", device_type="wac104")
+    try:
+        wac.assert_called_once()
+        wax.assert_not_called()
+        assert entry.get_configuration_url() == "http://192.0.2.10:80"
+    finally:
+        entry._unsub_logbook_ready()
+        await entry.async_shutdown()

@@ -18,12 +18,14 @@ if TYPE_CHECKING:
     from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 
 from .client import NetgearAuthenticationError
+from .client_wac104 import NetgearWac104Client
 from .client_wax import NetgearWaxClient
 from .client_names import normalize_mac
 from .const import (
     CONF_FIRMWARE_NOTIFICATIONS,
     CONF_STATUS_INTERVAL, CONF_CLIENTS_INTERVAL, CONF_FIRMWARE_INTERVAL,
     DEFAULT_STATUS_INTERVAL, DEFAULT_CLIENTS_INTERVAL, DEFAULT_FIRMWARE_INTERVAL,
+    CONF_DEVICE_TYPE,
     CONF_PASSWORD,
     CONF_USERNAME,
     CONF_ADDRESS,
@@ -45,6 +47,7 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
 
     def __init__(self):
         """Initialize."""
+        self._device_type = "wax"
         self._errors = {}
         self._discovered_address = None
         self._discovered_mac = None
@@ -226,6 +229,7 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         self._errors = {}
 
         if user_input is not None:
+            self._device_type = user_input.get(CONF_DEVICE_TYPE, "wax")
             data = await self._test_credentials(
                 user_input[CONF_USERNAME],
                 user_input[CONF_PASSWORD],
@@ -266,6 +270,7 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         reauth = step == "reauth_confirm"
         entry = self._get_reauth_entry() if reauth else self._get_reconfigure_entry()
         self._errors = {}
+        self._device_type = entry.data.get(CONF_DEVICE_TYPE, "wax")
         values = {**entry.data, **(user_input or {})}
         if user_input is not None:
             values[CONF_PASSWORD] = user_input.get(CONF_PASSWORD) or entry.data[CONF_PASSWORD]
@@ -305,6 +310,8 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
             step_id="user",
             data_schema=vol.Schema(
                 {
+                    vol.Required(CONF_DEVICE_TYPE, default=(user_input or {}).get(CONF_DEVICE_TYPE, "wax")):
+                        vol.In({"wax": "WAX / WAC5xx / WBE", "wac104": "WAC104 (experimental, HTTP, read-only)"}),
                     vol.Required(CONF_USERNAME, default="admin"): str,
                     vol.Required(CONF_PASSWORD): str,
                     vol.Required(CONF_ADDRESS, default=(user_input or {}).get(CONF_ADDRESS, self._discovered_address or "")): str,
@@ -317,7 +324,8 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
     async def _test_credentials(self, username, password, address, port):
         """Return true if credentials is valid."""
         session = async_create_clientsession(self.hass, verify_ssl=False)
-        client = NetgearWaxClient(username, password, address, port, session)
+        client_class = NetgearWac104Client if self._device_type == "wac104" else NetgearWaxClient
+        client = client_class(username, password, address, port, session)
         stage = "login"
         try:
             await client.async_login()

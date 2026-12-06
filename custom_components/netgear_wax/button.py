@@ -11,6 +11,8 @@ from .entity import NetgearBaseEntity
 
 async def async_setup_entry(hass, entry, async_add_entities):
     """Add one restart button per access point."""
+    if not hass.data[DOMAIN][entry.entry_id].client.supports_reboot:
+        return
     async_add_entities([NetgearRebootButton(hass.data[DOMAIN][entry.entry_id], entry)])
 
 
