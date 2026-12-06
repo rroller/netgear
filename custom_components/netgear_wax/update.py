@@ -13,6 +13,8 @@ from .entity import NetgearBaseEntity
 
 async def async_setup_entry(hass, entry, async_add_entities):
     """Add the firmware update entity using the existing coordinator."""
+    if not hass.data[DOMAIN][entry.entry_id].client.supports_firmware:
+        return
     async_add_entities([NetgearFirmwareUpdate(hass.data[DOMAIN][entry.entry_id], entry)])
 
 

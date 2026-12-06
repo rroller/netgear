@@ -360,3 +360,23 @@ async def test_failed_reconfiguration_never_saves_credentials(discovery_env, err
     password_field = next(key for key in result["data_schema"].schema if key.schema == "password")
     import voluptuous as vol
     assert password_field.default is vol.UNDEFINED
+
+
+async def test_wac104_manual_setup_uses_and_saves_selected_family(discovery_env):
+    hass, _, _ = discovery_env
+    client = Mock()
+    client.async_login = AsyncMock()
+    client.async_get_state = AsyncMock(return_value=SimpleNamespace(mac_address=MAC, device_name="WAC104"))
+    client.async_logout = AsyncMock()
+    with (patch("custom_components.netgear_wax.config_flow.NetgearWac104Client", return_value=client) as factory,
+          patch("custom_components.netgear_wax.config_flow.NetgearWaxClient") as wax,
+          patch("custom_components.netgear_wax.config_flow.async_create_clientsession")):
+        result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "manual"})
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {
+            "device_type": "wac104", "address": "192.0.2.10", "port": "80", "username": "admin", "password": "secret"})
+    assert result["type"] == "create_entry"
+    assert result["data"]["device_type"] == "wac104"
+    assert result["result"].unique_id == MAC
+    assert factory.call_args.args[:4] == ("admin", "secret", "192.0.2.10", "80")
+    wax.assert_not_called()

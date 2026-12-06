@@ -24,12 +24,14 @@ from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 
 from .client import NetgearClient, NetgearAuthenticationError, Stat, WirelessClient
 from .client_names import normalize_mac, useful_name
+from .client_wac104 import NetgearWac104Client
 from .client_wax import NetgearWaxClient, DeviceState, Ssid
 
 from .const import (
     CONF_FIRMWARE_NOTIFICATIONS,
     CONF_STATUS_INTERVAL, CONF_CLIENTS_INTERVAL, CONF_FIRMWARE_INTERVAL,
     DEFAULT_STATUS_INTERVAL, DEFAULT_CLIENTS_INTERVAL, DEFAULT_FIRMWARE_INTERVAL,
+    CONF_DEVICE_TYPE,
     CONF_PASSWORD,
     CONF_PORT,
     CONF_USERNAME,
@@ -93,7 +95,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     # Assistant and reuses the same coordinator and task, so the device sees
     # a single login.
     pending = hass.data[DOMAIN].setdefault(DATA_PENDING_SETUP, {})
-    signature = (address, port, username, password, mac, dict(entry.options))
+    signature = (address, port, username, password, mac, dict(entry.options), entry.data.get(CONF_DEVICE_TYPE, "wax"))
     cached = pending.get(entry.entry_id)
     if cached is not None and cached[2] != signature:
         # The entry was reconfigured while its first refresh was pending.
@@ -101,7 +103,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         cached = None
     if cached is None:
         coordinator = NetgearDataUpdateCoordinator(
-            hass, address, port, username, password, mac, entry.entry_id, options=entry.options
+            hass, address, port, username, password, mac, entry.entry_id, options=entry.options, device_type=entry.data.get(CONF_DEVICE_TYPE, "wax")
         )
         task = hass.async_create_background_task(
             coordinator.async_refresh(), f"{DOMAIN} first refresh {entry.entry_id}"
@@ -185,10 +187,13 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
         mac: str,
         entry_id: str,
         options=None,
+        device_type="wax",
     ) -> None:
         """Initialize"""
         # TODO: Support multiple clients here
-        self.client: NetgearClient = NetgearWaxClient(username, password, address, port,
+        self._device_type = device_type
+        client_class = NetgearWac104Client if device_type == "wac104" else NetgearWaxClient
+        self.client: NetgearClient = client_class(username, password, address, port,
                                                       async_get_clientsession(hass, verify_ssl=False))
         options = options or {}
         self._update_lock = asyncio.Lock()
@@ -290,7 +295,7 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
                 or time.monotonic() - self._firmware_last_checked >= self._firmware_interval
             )
 
-            if check_firmware and not self.client.firmware_install_in_progress:
+            if self.client.supports_firmware and check_firmware and not self.client.firmware_install_in_progress:
                 async with asyncio.timeout(15):
                     await self.client.check_for_firmware_updates()
                 self._firmware_last_checked = time.monotonic()
@@ -383,7 +388,7 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
             self.hass,
             f"{target} is available for **{device}**. "
             f"Installed version: **{self._state.firmware_version}**. "
-            f"[Open the access point web interface](https://{self._address}:{self._port}) "
+            f"[Open the access point web interface]({self.get_configuration_url()}) "
             "or [Home Assistant Updates](/config/updates) to review and install the update.",
             title=f"Netgear firmware update: {device}",
             notification_id=notification_id,
@@ -505,6 +510,10 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
 
     def get_mac(self) -> str:
         return self._mac
+
+    def get_configuration_url(self) -> str:
+        scheme = "http" if self._device_type == "wac104" else "https"
+        return f"{scheme}://{self._address}:{self._port}"
 
     def get_ip_address(self) -> str:
         """

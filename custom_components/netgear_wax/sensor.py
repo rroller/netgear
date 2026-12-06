@@ -18,11 +18,13 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
     """Setup sensor platform."""
     coordinator: NetgearDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
     sensors: List[SensorEntity] = [
-        NetgearUpdateSensor(coordinator, entry, "Update"),
         NetgearTotalDevicesSensor(coordinator, entry, "Connected Clients"),
         NetgearAddressSensor(coordinator, entry, "IP"),
         NetgearMacSensor(coordinator, entry, "MAC"),
     ]
+
+    if coordinator.client.supports_firmware:
+        sensors.insert(0, NetgearUpdateSensor(coordinator, entry, "Update"))
 
     stats = coordinator.get_stats()
     if stats is not None:
