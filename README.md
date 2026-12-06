@@ -302,3 +302,48 @@ For issue #14 validation, include hardware revision, firmware version, selected
 device family, setup results and whether the displayed information matches the
 web UI. Omit passwords, password hashes, cookies, `stok` URL tokens, anti-CSRF
 tokens and unredacted browser captures.
+
+### Optional client presence tracking
+
+Open **Configure** on an integration entry, enable **Client presence tracking**,
+select the clients to track (or enter their MAC addresses), and set the
+**Disconnect grace period**. Tracking is off by default; only selected clients
+get `device_tracker` entities. Each client should be selected on **one entry**.
+That entry owns its tracker, while **every enabled AP entry** contributes its
+wireless-client sightings, even when tracking is disabled on those other entries.
+Disabling/removing the owning entry also unloads its trackers.
+
+A tracker reports `home` as soon as any AP freshly reports its MAC. When all
+enabled APs have fresh, successful client reads and none reports that MAC, the
+tracker waits the grace period before reporting `not_home`. A sighting during
+that period cancels departure, allowing a client to roam without a false away
+transition. The default grace period is **180 seconds**, configurable from
+0–3,600 seconds. Choose a value longer than the **slowest AP's connected-client
+polling interval** plus scheduling allowance; increase it if you use slower client
+polling. Detection latency includes both client polling and the grace period.
+
+Failed reads and cached/stale lists do not confirm absence. If there is no fresh
+positive sighting and any enabled AP has missing, failed or expired data, the
+tracker becomes **unavailable**, preserving its last known connection state,
+rather than reporting away. APs still setting up or awaiting authentication also
+prevent a confirmed departure. Disable unused AP entries if they should no longer
+participate. Snapshot freshness expires after two configured client intervals,
+one status interval and 30 seconds of allowance. Successful reads renew it;
+ordinary status polls do not. Polling failures invalidate it immediately.
+
+The same MAC keeps one tracker identity across APs. Attributes include the
+current/last access point and its MAC, SSID, radio, `last_seen`,
+`last_known_connected`, and `pending_disconnect`. During grace or an outage,
+connection details describe the last sighting. Restored last-known-home state
+receives a fresh grace period after confirmed absence, including after a reload
+or HA restart; restored state never overrides missing-data availability.
+Trackers use Home Assistant's router source type and can be assigned to a Person.
+They do not create per-AP copies of client devices. Trackers reuse normal AP
+coordinator polls, including when AP sensor entities are disabled, rather than
+sending per-tracker requests. Disabling automatic polling in HA also prevents
+routine presence updates for that AP.
+
+MAC randomization can change the identity a client presents to the network; select
+its stable per-network MAC. This is network association presence, not a guarantee
+that a sleeping device or its owner is physically home. Existing AP sensors,
+client activity events and polling settings remain available independently.

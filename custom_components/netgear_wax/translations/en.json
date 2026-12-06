@@ -83,12 +83,19 @@
           "clients_interval": "Connected clients interval (seconds)",
           "firmware_interval": "Firmware check interval (seconds)",
           "button": "Reboot button enabled",
-          "firmware_notifications": "Firmware bell notifications enabled"
-        }
+          "firmware_notifications": "Firmware bell notifications enabled",
+          "device_tracker": "Client presence tracking enabled",
+          "tracked_clients": "Clients to track (select or enter MAC addresses)",
+          "disconnect_grace_period": "Disconnect grace period (seconds)"
+        },
+        "description": "Select each client on one integration entry. Sightings from every enabled AP count toward its presence. Set the grace period longer than the slowest AP client polling interval to allow for roaming."
       }
     },
     "error": {
-      "interval_too_short": "This interval must be at least the AP status interval."
+      "interval_too_short": "This interval must be at least the AP status interval.",
+      "invalid_mac": "Enter valid client MAC addresses.",
+      "no_clients_selected": "Select at least one client to enable tracking.",
+      "already_tracked": "This client is already selected on another integration entry. Configure each client once; all APs contribute sightings."
     }
   }
 }
