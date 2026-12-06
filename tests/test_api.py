@@ -1404,3 +1404,29 @@ async def test_wac104_constructor_selects_its_client(coordinator):
     finally:
         entry._unsub_logbook_ready()
         await entry.async_shutdown()
+
+
+async def test_wax220_coordinator_uses_its_adapter_without_firmware_commands(coordinator):
+    from tests.test_wax220 import make_client, LOGIN_JS, STATE_HTML, STATE_JS, CLIENT_JS
+    adapter = make_client(["login", LOGIN_JS, STATE_HTML, STATE_JS, CLIENT_JS], [{"status": 0}, {"wifinets": []}])
+    coordinator.client = adapter
+    coordinator._device_type = "wax220"
+    adapter.check_for_firmware_updates = AsyncMock()
+    await coordinator._async_update_data()
+    adapter.check_for_firmware_updates.assert_not_called()
+    assert coordinator.get_model() == "WAX220"
+    assert coordinator.total_number_of_devices() == 0
+    assert coordinator.get_configuration_url() == "https://ap.example:443"
+
+
+async def test_wax220_constructor_selects_the_correct_client(coordinator):
+    with (patch("custom_components.netgear_wax.async_get_clientsession"),
+          patch("custom_components.netgear_wax.NetgearWax220Client") as wax220,
+          patch("custom_components.netgear_wax.NetgearWaxClient") as wax):
+        entry = NetgearDataUpdateCoordinator(coordinator.hass, "192.0.2.10", 443, "admin", "secret", "test-mac", "wax220-entry", device_type="wax220")
+    try:
+        wax220.assert_called_once()
+        wax.assert_not_called()
+    finally:
+        entry._unsub_logbook_ready()
+        await entry.async_shutdown()

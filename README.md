@@ -63,7 +63,7 @@ DHCP discovery depends on HA receiving DHCP observations or compatible network/d
 tracker data. It may miss devices across VLANs, with static IPs, renamed hostnames
 that do not match, a custom HTTPS port, or firmware with a different login page.
 You can always use manual setup. Generic NETGEAR routers/switches and unverified
-WAX2xx models are not offered as supported access points.
+WAX2xx models are not offered by automatic discovery. WAX220 has an experimental manual setup option described below.
 
 ### Find access points with static IPs
 
@@ -243,3 +243,29 @@ For issue #25 testing, report the installed firmware version, whether manual
 setup completes, and whether the device information and wireless-client list
 match its web UI. Do not include passwords, Authorization headers, cookies or
 full browser captures containing credentials.
+
+
+### Experimental WAX220 support
+
+Select **Enter manually → WAX220 (experimental, HTTPS, read-only)** and enter
+its local administrator credentials and HTTPS port (normally **443**). Its stock
+management protocol differs from the WAX6xx family. Existing entries continue
+using their saved device family; WAX220 does not reuse the WAX6xx JSON API.
+
+This adapter is based on static inspection of NETGEAR's **WAX220 V1.0.3.6**
+firmware. It has **not been validated on physical hardware**. It reads the AP
+name, Ethernet MAC, serial number, installed firmware and wireless clients
+(including hostname, IP, SSID and radio where provided). Its connected-client
+count covers wireless clients only. Missing client data retains the previous
+list rather than reporting false disconnects.
+
+Reboot, SSID changes, firmware checks/installation and traffic sensors are not
+exposed. DHCP discovery and Find access points do not offer WAX220; setup is
+manual. Reconfigure and reauthentication preserve the selected family. Expired
+sessions are renewed once. If another administrator session is reported, the
+integration does not force a takeover: log out of the web UI and retry setup.
+
+For issue #31 validation, report installed firmware, manual setup results and
+whether device information/client lists match the web UI. Older firmware may
+use different login or response formats. Omit passwords, anti-CSRF tokens,
+cookies and complete network captures containing credentials.
