@@ -269,3 +269,36 @@ For issue #31 validation, report installed firmware, manual setup results and
 whether device information/client lists match the web UI. Older firmware may
 use different login or response formats. Omit passwords, anti-CSRF tokens,
 cookies and complete network captures containing credentials.
+
+### Experimental WAX214 and WAX214v2 support
+
+The two hardware revisions use different management protocols. Choose the
+matching **Device family** during manual setup:
+
+| Device | Selection | Inspected firmware | Protocol |
+| --- | --- | --- | --- |
+| Original WAX214 | WAX214 original (experimental, HTTPS, read-only) | V2.1.1.3 | LuCI login at `/cgi-bin/luci`, `sysauth` cookie and `stok` URL token |
+| WAX214v2 | WAX214v2 (experimental, HTTPS, read-only) | V1.0.2.5 | Token-based CGI login, matching the inspected WAX220 protocol |
+
+Use the local administrator credentials and HTTPS port (normally **443**).
+Neither revision requires enabling SNMP or SSH. Existing entries retain their
+saved device family. The integration does not automatically try multiple login
+protocols. WAX214 discovery and Find access points are not implemented yet.
+
+Both adapters expose device identity, installed firmware and wireless clients.
+The original WAX214 also attempts to enrich associations with hostname, IP and
+OS information; if that optional endpoint fails, those fields remain empty.
+The connected-client count covers wireless associations only. The original
+login reproduces the firmware's MD5 transformation of the password plus a
+newline over HTTPS; it does not retry using plaintext authentication.
+
+Reboot, SSID changes, firmware availability/installation and traffic sensors
+remain hidden. **Neither revision has been tested on physical hardware.** The
+implementation is based on the firmware versions above and synthetic response
+tests; older firmware can differ. WAX218 is mentioned in issue #14 but is not
+claimed as supported by these adapters.
+
+For issue #14 validation, include hardware revision, firmware version, selected
+device family, setup results and whether the displayed information matches the
+web UI. Omit passwords, password hashes, cookies, `stok` URL tokens, anti-CSRF
+tokens and unredacted browser captures.

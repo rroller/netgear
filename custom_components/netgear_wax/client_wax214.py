@@ -1,0 +1,133 @@
+"""Experimental read-only adapters for original WAX214 and WAX214v2."""
+
+import hashlib
+import json
+import re
+from html import unescape
+
+import aiohttp
+
+from .client import DeviceState, NetgearAuthenticationError
+from .client_names import normalize_mac
+from .client_wax220 import NetgearWax220Client, _Identity, _SessionExpired, _js_string
+
+
+class NetgearWax214V2Client(NetgearWax220Client):
+    """WAX214v2 V1.0.2.5 uses the inspected WAX220 CGI protocol."""
+
+    model_name = "WAX214v2"
+
+
+class NetgearWax214Client(NetgearWax220Client):
+    """Original WAX214 V2.1.1.3 uses LuCI cookies and a stok URL token."""
+
+    model_name = "WAX214"
+    login_paths = ("/", "/sysauth.htm", "/cgi-bin/luci", "/cgi-bin/luci/")
+    login_redirect_prefix = "/cgi-bin/luci/;stok="
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._stok = ""
+
+    async def _request(self, *args, **kwargs):
+        # aiohttp exceptions can embed the session-bearing URL. Do not allow
+        # that URL to reach coordinator/config-flow debug tracebacks.
+        try:
+            return await super()._request(*args, **kwargs)
+        except aiohttp.ClientError:
+            raise aiohttp.ClientError("WAX214 management request failed") from None
+
+    def _path(self, suffix):
+        if not self._stok:
+            raise ValueError("WAX214 session token is missing")
+        return f"/cgi-bin/luci/;stok={self._stok}/admin/{suffix}"
+
+    async def async_login(self):
+        self._logged_in = False
+        self._stok = ""
+        self._cookies = {"is_login": "1"}
+        # Stock sysauth.htm hashes the UTF-8 password with a trailing newline.
+        password = hashlib.md5((self._password + "\n").encode("utf-8"), usedforsecurity=False).hexdigest()
+        try:
+            document = await self._request("/cgi-bin/luci", data={
+                "username": self._username, "password": password,
+                "agree": "1", "agree_info": "on",
+            }, login=True)
+        except _SessionExpired:
+            raise ValueError("WAX214 login returned without a session") from None
+        headers = self._last_response_headers
+        location = headers.get("Location", "")
+        if "multi_login" in location or "multi_login" in document:
+            raise ValueError("WAX214 already has an administrator session; log out of its web UI")
+        cookie_headers = headers.getall("Set-Cookie", []) if hasattr(headers, "getall") else [headers.get("Set-Cookie", "")]
+        matches = re.findall(r"[;/]stok=([a-fA-F0-9]{16,128})(?=[/;\s]|$)", "\n".join([location, *cookie_headers]))
+        if not self._cookies.get("sysauth") or not matches:
+            if re.search(r"Invalid (?:username or )?password!", document, re.I):
+                raise NetgearAuthenticationError("WAX214 rejected credentials")
+            raise ValueError("WAX214 login did not return a sysauth cookie and session token")
+        self._stok = matches[0]
+        self._logged_in = True
+
+    async def _read_state(self):
+        document = await self._request(self._path("status/overview"))
+        if _js_string(document, "model_name") != self.model_name:
+            raise ValueError("The selected device is not an original WAX214")
+        fields = _Identity(document).fields
+        mac = normalize_mac(fields.get("lan_mac_text", "") or fields.get("lan1_mac_text", ""))
+        firmware = _js_string(document, "firmwareVersion").strip()
+        if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac) or firmware in ("", "?"):
+            raise ValueError("WAX214 status is missing device identity")
+        # repSpecHTML only decodes the server-escaped string; never execute JS.
+        name_document = re.sub(r"\bSystemName\s*=\s*repSpecHTML\(\s*", "SystemName = ", document)
+        self._state = DeviceState(
+            model=self.model_name, device_name=unescape(_js_string(name_document, "SystemName")) or self.model_name,
+            mac_address=mac, serial_number=fields.get("Device_Serial_Number_text", "").strip(),
+            firmware_version=firmware, total_number_of_devices=self._client_count, stats={},
+        )
+        return self._state
+
+    async def _read_clients(self):
+        result = json.loads(await self._request(self._path("status/overview") + "?status=1"))
+        if not isinstance(result, dict) or not isinstance(result.get("wifinets"), list):
+            raise ValueError("WAX214 client response is missing wireless networks")
+        fingerprints = {}
+        try:
+            metadata = json.loads(await self._request(self._path("status/clientInfo")))
+            if isinstance(metadata, dict) and isinstance(metadata.get("info"), list):
+                for record in metadata["info"]:
+                    if not isinstance(record, str):
+                        continue
+                    values = record.split("|")
+                    if len(values) >= 4:
+                        fingerprints[normalize_mac(values[0])] = values[1:4]
+        except (aiohttp.ClientError, ValueError, TimeoutError):
+            # Fingerprint enrichment is optional; associations are authoritative.
+            pass
+        for radio in result["wifinets"]:
+            if not isinstance(radio, dict) or not isinstance(radio.get("networks"), list):
+                continue  # The common parser below validates the complete shape.
+            for network in radio["networks"]:
+                if not isinstance(network, dict) or not isinstance(network.get("assoclist"), dict):
+                    continue
+                for key, station in network["assoclist"].items():
+                    if not isinstance(station, dict):
+                        continue
+                    station["mac"] = key
+                    metadata = fingerprints.get(normalize_mac(key))
+                    if metadata:
+                        station["ipaddr"], station["operating_system"], station["hostname"] = metadata
+                        if station["hostname"] == "Unknown client":
+                            station["hostname"] = ""
+        return self._parse_clients(result)
+
+    async def async_logout(self):
+        if not self._logged_in:
+            return
+        try:
+            await self._request(self._path("logout"), login=True)
+        except _SessionExpired:
+            pass
+        finally:
+            self._logged_in = False
+            self._stok = ""
+            self._cookies.clear()

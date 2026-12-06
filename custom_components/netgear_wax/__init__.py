@@ -26,6 +26,7 @@ from .client import NetgearClient, NetgearAuthenticationError, Stat, WirelessCli
 from .client_names import normalize_mac, useful_name
 from .client_wac104 import NetgearWac104Client
 from .client_wax220 import NetgearWax220Client
+from .client_wax214 import NetgearWax214Client, NetgearWax214V2Client
 from .client_wax import NetgearWaxClient, DeviceState, Ssid
 
 from .const import (
@@ -193,7 +194,7 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
         """Initialize"""
         # TODO: Support multiple clients here
         self._device_type = device_type
-        client_class = {"wac104": NetgearWac104Client, "wax220": NetgearWax220Client}.get(device_type, NetgearWaxClient)
+        client_class = {"wac104": NetgearWac104Client, "wax220": NetgearWax220Client, "wax214": NetgearWax214Client, "wax214v2": NetgearWax214V2Client}.get(device_type, NetgearWaxClient)
         self.client: NetgearClient = client_class(username, password, address, port,
                                                       async_get_clientsession(hass, verify_ssl=False))
         options = options or {}

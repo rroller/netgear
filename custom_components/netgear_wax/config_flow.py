@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 from .client import NetgearAuthenticationError
 from .client_wac104 import NetgearWac104Client
 from .client_wax220 import NetgearWax220Client
+from .client_wax214 import NetgearWax214Client, NetgearWax214V2Client
 from .client_wax import NetgearWaxClient
 from .client_names import normalize_mac
 from .const import (
@@ -312,7 +313,7 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_DEVICE_TYPE, default=(user_input or {}).get(CONF_DEVICE_TYPE, "wax")):
-                        vol.In({"wax": "WAX / WAC5xx / WBE", "wac104": "WAC104 (experimental, HTTP, read-only)", "wax220": "WAX220 (experimental, HTTPS, read-only)"}),
+                        vol.In({"wax": "WAX / WAC5xx / WBE", "wac104": "WAC104 (experimental, HTTP, read-only)", "wax220": "WAX220 (experimental, HTTPS, read-only)", "wax214": "WAX214 original (experimental, HTTPS, read-only)", "wax214v2": "WAX214v2 (experimental, HTTPS, read-only)"}),
                     vol.Required(CONF_USERNAME, default="admin"): str,
                     vol.Required(CONF_PASSWORD): str,
                     vol.Required(CONF_ADDRESS, default=(user_input or {}).get(CONF_ADDRESS, self._discovered_address or "")): str,
@@ -325,7 +326,7 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
     async def _test_credentials(self, username, password, address, port):
         """Return true if credentials is valid."""
         session = async_create_clientsession(self.hass, verify_ssl=False)
-        client_class = {"wac104": NetgearWac104Client, "wax220": NetgearWax220Client}.get(self._device_type, NetgearWaxClient)
+        client_class = {"wac104": NetgearWac104Client, "wax220": NetgearWax220Client, "wax214": NetgearWax214Client, "wax214v2": NetgearWax214V2Client}.get(self._device_type, NetgearWaxClient)
         client = client_class(username, password, address, port, session)
         stage = "login"
         try:
