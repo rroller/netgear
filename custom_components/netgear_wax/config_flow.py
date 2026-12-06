@@ -10,6 +10,7 @@ import voluptuous as vol
 
 from homeassistant import config_entries
 from homeassistant.core import callback
+from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from yarl import URL
@@ -27,6 +28,7 @@ from .const import (
     CONF_FIRMWARE_NOTIFICATIONS,
     CONF_STATUS_INTERVAL, CONF_CLIENTS_INTERVAL, CONF_FIRMWARE_INTERVAL,
     DEFAULT_STATUS_INTERVAL, DEFAULT_CLIENTS_INTERVAL, DEFAULT_FIRMWARE_INTERVAL,
+    CONF_TRACKED_CLIENTS, CONF_DISCONNECT_GRACE, DEFAULT_DISCONNECT_GRACE, DEVICE_TRACKER,
     CONF_DEVICE_TYPE,
     CONF_PASSWORD,
     CONF_USERNAME,
@@ -383,6 +385,20 @@ class NetgearOptionsFlowHandler(config_entries.OptionsFlow):
             CONF_FIRMWARE_INTERVAL: (DEFAULT_FIRMWARE_INTERVAL, 300, 604800),
         }
         if user_input is not None:
+            selected = [normalize_mac(mac) for mac in values.get(CONF_TRACKED_CLIENTS, [])]
+            if any(not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac) for mac in selected):
+                errors[CONF_TRACKED_CLIENTS] = "invalid_mac"
+            if values.get(DEVICE_TRACKER, False):
+                if not selected:
+                    errors[CONF_TRACKED_CLIENTS] = "no_clients_selected"
+                entries = getattr(self.hass.config_entries, "async_entries", lambda domain: [])(DOMAIN)
+                for entry in entries:
+                    if entry.entry_id == self.config_entry.entry_id or not entry.options.get(DEVICE_TRACKER, False):
+                        continue
+                    if set(selected) & {normalize_mac(mac) for mac in entry.options.get(CONF_TRACKED_CLIENTS, [])}:
+                        errors[CONF_TRACKED_CLIENTS] = "already_tracked"
+            if CONF_TRACKED_CLIENTS in user_input:
+                user_input = {**user_input, CONF_TRACKED_CLIENTS: list(dict.fromkeys(selected))}
             status = values.get(CONF_STATUS_INTERVAL, DEFAULT_STATUS_INTERVAL)
             for key in (CONF_CLIENTS_INTERVAL, CONF_FIRMWARE_INTERVAL):
                 if values.get(key, intervals[key][0]) < status:
@@ -390,7 +406,21 @@ class NetgearOptionsFlowHandler(config_entries.OptionsFlow):
             if not errors:
                 self.options.update(user_input)
                 return await self._update_options()
-        schema = {vol.Required(x, default=values.get(x, True)): bool for x in sorted(PLATFORMS)}
+        schema = {vol.Required(x, default=values.get(x, x != DEVICE_TRACKER)): bool for x in sorted(PLATFORMS)}
+        known = {}
+        for coordinator in self.hass.data.get(DOMAIN, {}).values():
+            if getattr(coordinator, "_presence_source", False) is not True:
+                continue
+            for client in coordinator.get_wireless_clients():
+                mac = normalize_mac(client.mac_address)
+                known[mac] = f"{client.hostname or mac} — {mac}"
+        for mac in values.get(CONF_TRACKED_CLIENTS, []):
+            known.setdefault(mac, mac)
+        schema[vol.Optional(CONF_TRACKED_CLIENTS, default=values.get(CONF_TRACKED_CLIENTS, []))] = selector.SelectSelector(
+            selector.SelectSelectorConfig(options=[{"value": mac, "label": label} for mac, label in sorted(known.items())],
+                                          multiple=True, custom_value=True, mode=selector.SelectSelectorMode.DROPDOWN)
+        )
+        schema[vol.Required(CONF_DISCONNECT_GRACE, default=values.get(CONF_DISCONNECT_GRACE, DEFAULT_DISCONNECT_GRACE))] = vol.All(vol.Coerce(int), vol.Range(min=0, max=3600))
         schema[vol.Required(CONF_FIRMWARE_NOTIFICATIONS, default=values.get(CONF_FIRMWARE_NOTIFICATIONS, True))] = bool
         schema.update({
             vol.Required(key, default=values.get(key, default)):

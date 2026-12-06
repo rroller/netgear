@@ -1458,3 +1458,45 @@ async def test_original_wax214_coordinator_never_issues_firmware_commands(coordi
     assert coordinator.get_model() == "WAX214"
     assert coordinator.total_number_of_devices() == 0
     assert coordinator.get_firmware_version() == "2.1.1.3"
+
+
+async def test_client_presence_platform_is_disabled_by_default(setup_env):
+    hass, entry = setup_env
+    with pytest.raises(ConfigEntryNotReady):
+        await async_setup_entry(hass, entry)
+    FakeCoordinator.instances[0].release.set()
+    await async_setup_entry(hass, entry)
+    assert "device_tracker" not in FakeCoordinator.instances[0].platforms
+    assert all("device_tracker" not in call.args[1] for call in hass.config_entries.async_forward_entry_setups.call_args_list)
+
+
+async def test_presence_receives_only_fresh_client_lists_and_explicit_failures(coordinator, client):
+    from custom_components.netgear_wax.const import DATA_PRESENCE
+    from tests.test_presence import client as wireless_client
+    manager = Mock()
+    coordinator.hass.data.setdefault(DOMAIN, {})[DATA_PRESENCE] = manager
+    client.check_for_firmware_updates = AsyncMock()
+    client.async_get_state = AsyncMock(return_value=DeviceState(stats={}))
+    client.async_get_wireless_clients = AsyncMock(return_value=[wireless_client()])
+    with patch("custom_components.netgear_wax.time.monotonic", return_value=1000):
+        await coordinator._async_update_data()
+    manager.update_source.assert_called_once_with(coordinator, True)
+    assert coordinator._clients_last_success == 1000
+    manager.update_source.reset_mock()
+    with patch("custom_components.netgear_wax.time.monotonic", return_value=1010):
+        await coordinator._async_update_data()
+    manager.update_source.assert_not_called()  # A cached client list is not a new sighting.
+    client.async_get_wireless_clients.side_effect = TimeoutError()
+    with patch("custom_components.netgear_wax.time.monotonic", return_value=1060):
+        await coordinator._async_update_data()
+    manager.update_source.assert_called_once_with(coordinator, False)
+    assert coordinator._clients_last_success == 1000
+    assert len(coordinator.get_wireless_clients()) == 1
+    manager.update_source.reset_mock()
+    client.async_get_state.side_effect = ValueError("Offline")
+    with pytest.raises(UpdateFailed):
+        await coordinator._async_update_data()
+    manager.update_source.assert_called_once_with(coordinator, False)
+    manager.update_source.reset_mock()
+    await coordinator.async_shutdown()
+    manager.update_source.assert_called_once_with(coordinator, False)

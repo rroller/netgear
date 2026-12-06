@@ -88,8 +88,8 @@ async def test_options_flow_opens_and_saves_without_assigning_config_entry(tmp_p
     assert result["type"] == "form"
     assert result["step_id"] == "user"
     defaults = result["data_schema"]({})
-    assert defaults == {**{platform: existing.get(platform, True) for platform in PLATFORMS},
-                        "status_interval": 60, "clients_interval": 60, "firmware_interval": 21600, "firmware_notifications": True}
+    assert defaults == {**{platform: existing.get(platform, platform != "device_tracker") for platform in PLATFORMS},
+                        "status_interval": 60, "clients_interval": 60, "firmware_interval": 21600, "firmware_notifications": True, "tracked_clients": [], "disconnect_grace_period": 180}
 
     submitted = {"sensor": True, "switch": False, "binary_sensor": False}
     saved = await flow.async_step_user(submitted)
@@ -111,3 +111,39 @@ async def test_options_reject_faster_secondary_polling(tmp_path):
     assert result["data_schema"]({})["status_interval"] == 120
     with pytest.raises(Exception):
         result["data_schema"]({"status_interval": 0})
+
+
+@pytest.mark.parametrize("selected,expected", [([], "no_clients_selected"), (["invalid"], "invalid_mac"), (["aa:bb:cc:dd:ee:ff"], None)])
+async def test_presence_selection_is_explicit_and_validated(tmp_path, selected, expected):
+    from homeassistant.core import HomeAssistant
+    entry = SimpleNamespace(entry_id="entry", options={}, data={"username": "admin"})
+    flow = NetgearFlowHandler.async_get_options_flow(entry)
+    flow.hass = HomeAssistant(str(tmp_path))
+    flow.hass.config_entries = SimpleNamespace(async_get_known_entry=Mock(return_value=entry), async_entries=lambda domain: [entry])
+    flow.handler = entry.entry_id
+    result = await flow.async_step_user({"device_tracker": True, "tracked_clients": selected, "disconnect_grace_period": 180})
+    if expected:
+        assert result["type"] == "form"
+        assert result["errors"]["tracked_clients"] == expected
+        assert entry.options == {}
+    else:
+        assert result["type"] == "create_entry"
+        assert result["data"]["tracked_clients"] == selected
+
+
+async def test_presence_options_normalize_macs_and_prevent_duplicate_owners(tmp_path):
+    from homeassistant.core import HomeAssistant
+    entry = SimpleNamespace(entry_id="entry", options={}, data={"username": "admin"})
+    other = SimpleNamespace(entry_id="other", options={"device_tracker": True, "tracked_clients": ["aa:bb:cc:dd:ee:ff"]})
+    flow = NetgearFlowHandler.async_get_options_flow(entry)
+    flow.hass = HomeAssistant(str(tmp_path))
+    entries = [entry, other]
+    flow.hass.config_entries = SimpleNamespace(async_get_known_entry=Mock(return_value=entry), async_entries=lambda domain: entries)
+    flow.handler = entry.entry_id
+    submitted = {"device_tracker": True, "tracked_clients": ["AA-BB-CC-DD-EE-FF", "aa:bb:cc:dd:ee:ff"]}
+    result = await flow.async_step_user(submitted)
+    assert result["errors"] == {"tracked_clients": "already_tracked"}
+    entries.remove(other)
+    result = await flow.async_step_user(submitted)
+    assert result["data"]["tracked_clients"] == ["aa:bb:cc:dd:ee:ff"]
+    assert submitted["tracked_clients"] == ["AA-BB-CC-DD-EE-FF", "aa:bb:cc:dd:ee:ff"]

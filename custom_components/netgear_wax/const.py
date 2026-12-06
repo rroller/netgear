@@ -6,6 +6,7 @@ EVENT_CLIENT_ACTIVITY = f"{DOMAIN}_client_activity"
 EVENT_LOGBOOK_READY = f"{DOMAIN}_logbook_ready"
 DATA_LOGBOOK_READY = "logbook_ready"
 DATA_PENDING_SETUP = "pending_setup"
+DATA_PRESENCE = "client_presence"
 ATTRIBUTION = "Data provided by local device"
 ISSUE_URL = "https://github.com/rroller/netgear/issues"
 
@@ -26,9 +27,14 @@ SENSOR = "sensor"
 SWITCH = "switch"
 UPDATE = "update"
 BUTTON = "button"
-PLATFORMS = [BINARY_SENSOR, SENSOR, SWITCH, UPDATE, BUTTON]
+DEVICE_TRACKER = "device_tracker"
+PLATFORMS = [BINARY_SENSOR, SENSOR, SWITCH, UPDATE, BUTTON, DEVICE_TRACKER]
 
 # Configuration and options
+CONF_TRACKED_CLIENTS = "tracked_clients"
+CONF_DISCONNECT_GRACE = "disconnect_grace_period"
+DEFAULT_DISCONNECT_GRACE = 180
+
 CONF_ENABLED = "enabled"
 CONF_USERNAME = "username"
 CONF_PASSWORD = "password"

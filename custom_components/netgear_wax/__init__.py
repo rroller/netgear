@@ -40,7 +40,7 @@ from .const import (
     CONF_ADDRESS,
     DOMAIN,
     DATA_LOGBOOK_READY,
-    DATA_PENDING_SETUP,
+    DATA_PENDING_SETUP, DATA_PRESENCE, DEVICE_TRACKER,
     EVENT_CLIENT_ACTIVITY,
     EVENT_LOGBOOK_READY,
     PLATFORMS,
@@ -160,10 +160,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     coordinator.config_entry = entry
     entry.async_on_unload(coordinator.async_shutdown)
     hass.data[DOMAIN][entry.entry_id] = coordinator
+    if getattr(coordinator, "_presence_source", False) is True:
+        coordinator._async_publish_presence(coordinator._client_source_reliable)
 
     # https://developers.home-assistant.io/docs/config_entries_index/
     for platform in PLATFORMS:
-        if entry.options.get(platform, True):
+        if entry.options.get(platform, platform != DEVICE_TRACKER):
             coordinator.platforms.append(platform)
             await hass.config_entries.async_forward_entry_setups(entry, [platform])
 
@@ -202,6 +204,10 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
         self._clients_interval = options.get(CONF_CLIENTS_INTERVAL, DEFAULT_CLIENTS_INTERVAL)
         self._firmware_interval = options.get(CONF_FIRMWARE_INTERVAL, DEFAULT_FIRMWARE_INTERVAL)
         self._clients_last_attempt = None
+        self._clients_last_success = None
+        self._presence_source = True
+        self._presence_source_active = True
+        self._client_source_reliable = False
         self.clients_last_updated = None
         self.clients_update_failed = False
         self.platforms = []
@@ -237,6 +243,8 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
 
     async def async_shutdown(self):
         """Release callbacks and flush dismissal history on unload or shutdown."""
+        self._presence_source_active = False
+        self._async_publish_presence(False)
         self._unsub_notifications()
         await super().async_shutdown()
         if self._notification_store_dirty:
@@ -280,13 +288,24 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
             # A device failure must not prevent local cleanup during unload.
             _LOGGER.debug("Failed to log out", exc_info=True)
 
+    @callback
+    def _async_publish_presence(self, reliable):
+        self._client_source_reliable = reliable
+        manager = self.hass.data.get(DOMAIN, {}).get(DATA_PRESENCE)
+        if manager is not None:
+            manager.update_source(self, reliable)
+
     async def _async_update_data(self) -> DeviceState:
         """Serialize refreshes because the AP has a limited API session."""
         async with self._update_lock:
             try:
                 return await self._async_fetch_data()
             except NetgearAuthenticationError as exception:
+                self._async_publish_presence(False)
                 raise ConfigEntryAuthFailed("Access point rejected authentication") from exception
+            except Exception:
+                self._async_publish_presence(False)
+                raise
 
     async def _async_fetch_data(self) -> DeviceState:
         """Refresh status and independently scheduled optional data."""
@@ -331,6 +350,7 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
             except NetgearAuthenticationError:
                 raise
             except Exception:
+                self._async_publish_presence(False)
                 self.clients_update_failed = True
                 _LOGGER.warning("Failed to refresh connected clients; retaining the previous list", exc_info=True)
             else:
@@ -340,6 +360,8 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
                 self.clients_last_updated = datetime.now(timezone.utc).isoformat()
                 self._wireless_clients = wireless_clients
                 self._initialized = True
+                self._clients_last_success = time.monotonic()
+                self._async_publish_presence(True)
                 if self.hass.data.get(DOMAIN, {}).get(DATA_LOGBOOK_READY):
                     self._async_log_initial_client_activity()
 
