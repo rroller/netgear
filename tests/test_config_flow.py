@@ -88,7 +88,7 @@ async def test_options_flow_opens_and_saves_without_assigning_config_entry(tmp_p
     assert result["type"] == "form"
     assert result["step_id"] == "user"
     defaults = result["data_schema"]({})
-    assert defaults == {**{platform: existing.get(platform, platform != "device_tracker") for platform in PLATFORMS},
+    assert defaults == {**{platform: existing.get(platform, platform != "device_tracker") for platform in PLATFORMS if platform != "binary_sensor"},
                         "status_interval": 60, "clients_interval": 60, "firmware_interval": 21600, "firmware_notifications": True, "tracked_clients": [], "disconnect_grace_period": 180}
 
     submitted = {"sensor": True, "switch": False, "binary_sensor": False}
@@ -147,3 +147,60 @@ async def test_presence_options_normalize_macs_and_prevent_duplicate_owners(tmp_
     result = await flow.async_step_user(submitted)
     assert result["data"]["tracked_clients"] == ["aa:bb:cc:dd:ee:ff"]
     assert submitted["tracked_clients"] == ["AA-BB-CC-DD-EE-FF", "aa:bb:cc:dd:ee:ff"]
+
+
+@pytest.mark.parametrize("address", ["https://192.168.1.10/", "ap.example/status", "ap.example:443", "user@ap.example", "", "ap.example?query"])
+async def test_invalid_address_is_a_form_error_before_client_creation(address):
+    flow = NetgearFlowHandler()
+    flow._device_type = "wax214v2"
+    with patch("custom_components.netgear_wax.config_flow.async_create_clientsession") as session:
+        assert await flow._test_credentials("admin", "secret", address, 443) is None
+    assert flow._errors == {"base": "invalid_address"}
+    session.assert_not_called()
+
+
+async def test_busy_administrator_session_has_specific_error_and_cleanup():
+    from custom_components.netgear_wax.client_wax220 import NetgearSessionBusyError
+    flow = NetgearFlowHandler()
+    flow._device_type = "wax214v2"
+    client = Mock(async_login=AsyncMock(side_effect=NetgearSessionBusyError()), async_logout=AsyncMock())
+    with (patch("custom_components.netgear_wax.config_flow.async_create_clientsession") as session,
+          patch("custom_components.netgear_wax.config_flow.NetgearWax214V2Client", return_value=client)):
+        assert await flow._test_credentials("admin", "secret", "ap.example", 443) is None
+    assert flow._errors == {"base": "session_busy"}
+    assert isinstance(session.call_args.kwargs["cookie_jar"], aiohttp.DummyCookieJar)
+    client.async_logout.assert_awaited_once()
+
+
+@pytest.mark.parametrize("family", ["wax220", "wax214", "wax214v2"])
+async def test_read_only_options_hide_unsupported_controls(tmp_path, family):
+    from homeassistant.core import HomeAssistant
+    entry = SimpleNamespace(entry_id="read-only", options={"update": True, "custom": "keep", "firmware_interval": 300}, data={"username": "admin", "device_type": family})
+    flow = NetgearFlowHandler.async_get_options_flow(entry)
+    flow.hass = HomeAssistant(str(tmp_path))
+    flow.hass.config_entries = SimpleNamespace(async_get_known_entry=Mock(return_value=entry))
+    flow.handler = entry.entry_id
+    result = await flow.async_step_init()
+    fields = result["data_schema"]({})
+    assert not {"binary_sensor", "button", "switch", "update", "firmware_notifications", "firmware_interval"} & fields.keys()
+    assert {"sensor", "device_tracker", "clients_interval", "status_interval"} <= fields.keys()
+    saved = await flow.async_step_user({**fields, "status_interval": 600, "clients_interval": 600})
+    assert saved["type"] == "create_entry"
+    assert saved["data"]["custom"] == "keep"
+    assert saved["data"]["update"] is True
+
+
+async def test_failed_v2_setup_logs_out_the_real_adapter_session():
+    from tests.test_wax214 import make_client, response
+    from tests.test_wax220 import LOGIN_JS, STATE_HTML, STATE_JS
+    from custom_components.netgear_wax.client_wax214 import NetgearWax214V2Client
+    client = make_client([response('<title>NETGEAR WAX214v2</title>'), response(LOGIN_JS), response(STATE_HTML), response(STATE_JS), response("logged out")], [response({"status": 0})], cls=NetgearWax214V2Client)
+    flow = NetgearFlowHandler()
+    flow._device_type = "wax214v2"
+    with (patch("custom_components.netgear_wax.config_flow.async_create_clientsession"),
+          patch("custom_components.netgear_wax.config_flow.NetgearWax214V2Client", return_value=client)):
+        assert await flow._test_credentials("admin", "secret", "ap.example", 443) is None
+    assert flow._errors == {"base": "invalid_response"}
+    assert client._session.get.call_args.args[0].path == "/LGO_logout.htm"
+    assert not client._logged_in
+    assert client._cookies == {}

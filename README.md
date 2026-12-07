@@ -276,8 +276,8 @@ count covers wireless clients only. Missing client data retains the previous
 list rather than reporting false disconnects.
 
 Reboot, SSID changes, firmware checks/installation and traffic sensors are not
-exposed. DHCP discovery and Find access points do not offer WAX220; setup is
-manual. Reconfigure and reauthentication preserve the selected family. Expired
+exposed. DHCP discovery and Find access points recognize WAX220 login pages
+and select the appropriate device family. Reconfigure and reauthentication preserve the selected family. Expired
 sessions are renewed once. If another administrator session is reported, the
 integration does not force a takeover: log out of the web UI and retry setup.
 
@@ -299,7 +299,9 @@ matching **Device family** during manual setup:
 Use the local administrator credentials and HTTPS port (normally **443**).
 Neither revision requires enabling SNMP or SSH. Existing entries retain their
 saved device family. The integration does not automatically try multiple login
-protocols. WAX214 discovery and Find access points are not implemented yet.
+protocols. DHCP discovery and Find access points recognize both WAX214 revisions
+and preselect their device family, including APs that serve a login-page redirect
+at the root address.
 
 Both adapters expose device identity, installed firmware and wireless clients.
 The original WAX214 also attempts to enrich associations with hostname, IP and
@@ -309,10 +311,19 @@ login reproduces the firmware's MD5 transformation of the password plus a
 newline over HTTPS; it does not retry using plaintext authentication.
 
 Reboot, SSID changes, firmware availability/installation and traffic sensors
-remain hidden. **Neither revision has been tested on physical hardware.** The
-implementation is based on the firmware versions above and synthetic response
-tests; older firmware can differ. WAX218 is mentioned in issue #14 but is not
+remain hidden. **WAX214v2 V1.0.2.5 basic monitoring has been tested on real
+hardware by an owner**, including identity, 34 wireless clients, reload, and
+recovery after restarting the AP. The original WAX214 still needs hardware
+validation. Regression tests cover the reported WAX214v2 responses; older
+firmware can differ. WAX218 is mentioned in issue #14 but is not
 claimed as supported by these adapters.
+
+An active browser administrator session can temporarily prevent HA from logging
+in. Setup reports this explicitly; log out of the browser UI to let HA recover.
+The integration does not automatically terminate another administrator session.
+Read-only families hide unsupported control and firmware options. Device info
+now includes the serial number when the AP supplies it. Enter a bare hostname or
+IP address in setup, with the port in its separate field.
 
 For issue #14 validation, include hardware revision, firmware version, selected
 device family, setup results and whether the displayed information matches the

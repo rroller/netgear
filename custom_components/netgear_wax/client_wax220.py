@@ -13,6 +13,10 @@ from .client import DeviceState, NetgearAuthenticationError, NetgearClient, Wire
 from .client_names import normalize_mac
 
 
+class NetgearSessionBusyError(ValueError):
+    """Another administrator owns the AP session; credentials are still valid."""
+
+
 class _SessionExpired(Exception):
     """The current session must be renewed before another read."""
 
@@ -78,6 +82,7 @@ class NetgearWax220Client(NetgearClient):
         self._session = session
         self._cookies = {}
         self._logged_in = False
+        self._login_page_model = ""
         self._state = None
         self._client_count = None
         self._last_response_headers = {}
@@ -87,8 +92,15 @@ class NetgearWax220Client(NetgearClient):
         if url.origin() != self._base_url.origin() or url.user is not None:
             raise ValueError(f"{self.model_name} request points outside the selected device")
         method = self._session.get if data is None else self._session.post
-        kwargs = {"cookies": self._cookies.copy(), "allow_redirects": False,
-                  "timeout": aiohttp.ClientTimeout(total=10)}
+        kwargs = {"allow_redirects": False, "timeout": aiohttp.ClientTimeout(total=10)}
+        if self._cookies:
+            # These APs reject aiohttp's quoted serialization of base64 cookies.
+            # Accept only HTTP token names and unquoted cookie-octet values.
+            if any(not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name)
+                   or not re.fullmatch(r"[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]*", value)
+                   for name, value in self._cookies.items()):
+                raise ValueError("Invalid management session cookie")
+            kwargs["headers"] = {"Cookie": "; ".join(f"{name}={value}" for name, value in self._cookies.items())}
         if data is not None:
             kwargs["data"] = data
         async with method(url, **kwargs) as response:
@@ -131,7 +143,9 @@ class NetgearWax220Client(NetgearClient):
         self._logged_in = False
         self._cookies.clear()
         try:
-            await self._request("/sysauth.htm", login=True)
+            login_page = await self._request("/sysauth.htm", login=True)
+            title = re.search(r"<title>\s*NETGEAR\s+([A-Za-z0-9]+)\s*</title>", login_page, re.I)
+            self._login_page_model = title[1] if title else ""
             script = await self._request("/script/login.js", login=True)
             ts = _js_string(script, "ts")
             path = URL("/sso_login.cgi").with_query("sysauth.htm timestamp=" + ts)
@@ -143,7 +157,7 @@ class NetgearWax220Client(NetgearClient):
             if status in ("2", "3"):
                 raise NetgearAuthenticationError(f"{self.model_name} rejected credentials or temporarily locked login")
             if status == "1":
-                raise ValueError(f"{self.model_name} already has an administrator session; log out of its web UI")
+                raise NetgearSessionBusyError(f"{self.model_name} already has an administrator session; log out of its web UI")
             if status != "0":
                 raise ValueError("Unexpected WAX220 login response")
             self._logged_in = True
@@ -180,7 +194,7 @@ class NetgearWax220Client(NetgearClient):
     async def _read_state(self):
         document = await self._request("/device_status.htm")
         script = await self._request("/script/device_status.js")
-        model = _js_string(script, "model_name")
+        model = _js_string(script, "model_name") or self._login_page_model
         if model != self.model_name:
             raise ValueError(f"The selected device is not a {self.model_name}")
         fields = _Identity(document).fields
@@ -233,9 +247,13 @@ class NetgearWax220Client(NetgearClient):
                 if str(network["up"]).lower() != "true" or network.get("bssid") == "00:00:00:00:00:00" or not network.get("ssid") or str(network.get("nawds")) == "1" or "sta_ap_2" in network.get("networkname", ""):
                     continue
                 associations = network.get("assoclist")
-                if not isinstance(associations, dict):
+                if isinstance(associations, dict):
+                    associations = associations.values()
+                elif not isinstance(associations, list):
                     raise ValueError(f"{self.model_name} association list is incomplete")
-                for station in associations.values():
+                for station in associations:
+                    if not station:
+                        continue
                     if not isinstance(station, dict):
                         raise ValueError(f"{self.model_name} client record is invalid")
                     mac = normalize_mac(station.get("mac", ""))

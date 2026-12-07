@@ -102,7 +102,8 @@ async def coordinator(tmp_path, client):
     client.async_get_wireless_clients = AsyncMock(return_value=[])
     yield result
     result._unsub_logbook_ready()
-    result._unsub_notifications()
+    if result._unsub_notifications is not None:
+        result._unsub_notifications()
 
 
 async def test_entities_use_coordinator_updates_without_individual_polling(coordinator):
@@ -1397,6 +1398,7 @@ async def test_wac104_coordinator_reads_without_firmware_commands(coordinator):
 
 async def test_wac104_constructor_selects_its_client(coordinator):
     with (patch("custom_components.netgear_wax.async_get_clientsession"),
+          patch("custom_components.netgear_wax.async_create_clientsession"),
           patch("custom_components.netgear_wax.NetgearWac104Client") as wac,
           patch("custom_components.netgear_wax.NetgearWaxClient") as wax):
         entry = NetgearDataUpdateCoordinator(coordinator.hass, "192.0.2.10", 80, "admin", "secret", "test-mac", "wac-entry", device_type="wac104")
@@ -1424,6 +1426,7 @@ async def test_wax220_coordinator_uses_its_adapter_without_firmware_commands(coo
 
 async def test_wax220_constructor_selects_the_correct_client(coordinator):
     with (patch("custom_components.netgear_wax.async_get_clientsession"),
+          patch("custom_components.netgear_wax.async_create_clientsession"),
           patch("custom_components.netgear_wax.NetgearWax220Client") as wax220,
           patch("custom_components.netgear_wax.NetgearWaxClient") as wax):
         entry = NetgearDataUpdateCoordinator(coordinator.hass, "192.0.2.10", 443, "admin", "secret", "test-mac", "wax220-entry", device_type="wax220")
@@ -1438,6 +1441,7 @@ async def test_wax220_constructor_selects_the_correct_client(coordinator):
 @pytest.mark.parametrize("family,client_name,model", [("wax214", "NetgearWax214Client", "WAX214"), ("wax214v2", "NetgearWax214V2Client", "WAX214v2")])
 async def test_wax214_revisions_select_correct_adapter(coordinator, family, client_name, model):
     with (patch("custom_components.netgear_wax.async_get_clientsession"),
+          patch("custom_components.netgear_wax.async_create_clientsession"),
           patch(f"custom_components.netgear_wax.{client_name}") as factory,
           patch("custom_components.netgear_wax.NetgearWaxClient") as wax):
         entry = NetgearDataUpdateCoordinator(coordinator.hass, "192.0.2.10", 443, "admin", "secret", "test-mac", "wax214-entry", device_type=family)
@@ -1522,3 +1526,34 @@ async def test_wac104_statistic_entities_use_correct_units_and_missing_data(coor
     coordinator._state.interface_stats = {}
     assert rate.native_value is None
     assert packets.native_value is None
+
+
+async def test_repeated_shutdown_unsubscribes_notifications_once(coordinator, client, caplog):
+    unsubscribe = Mock(wraps=coordinator._unsub_notifications)
+    coordinator._unsub_notifications = unsubscribe
+    await coordinator.async_shutdown()
+    await coordinator.async_shutdown()
+    unsubscribe.assert_called_once()
+    assert "Unable to remove unknown dispatcher" not in caplog.text
+
+
+async def test_device_info_includes_serial_number(coordinator, client):
+    from custom_components.netgear_wax.entity import NetgearBaseEntity
+    coordinator._state = DeviceState(serial_number="test-serial")
+    entity = NetgearBaseEntity(coordinator, SimpleNamespace(entry_id="entry"))
+    assert entity.device_info["serial_number"] == "test-serial"
+
+
+async def test_read_only_session_survives_shutdown_until_logout(coordinator):
+    """Pending setup retries own the session until the coordinator is stopped."""
+    session = Mock()
+    with patch("custom_components.netgear_wax.async_create_clientsession", return_value=session) as factory:
+        entry = NetgearDataUpdateCoordinator(coordinator.hass, "ap.example", 443, "admin", "secret", "mac", "readonly-session", device_type="wax214v2")
+    assert factory.call_args.kwargs["auto_cleanup"] is False
+    assert isinstance(factory.call_args.kwargs["cookie_jar"], aiohttp.DummyCookieJar)
+    entry.client.async_logout = AsyncMock()
+    await entry.async_shutdown()
+    session.detach.assert_not_called()
+    await entry.async_stop({})
+    entry.client.async_logout.assert_awaited_once()
+    session.detach.assert_called_once()

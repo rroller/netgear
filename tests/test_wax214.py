@@ -57,10 +57,10 @@ async def test_original_login_and_status(redirect):
     post = client._session.post.call_args
     assert post.args[0].path == "/cgi-bin/luci"
     assert post.kwargs["data"] == {"username": "admin", "password": hashlib.md5("pässword\n".encode(), usedforsecurity=False).hexdigest(), "agree": "1", "agree_info": "on"}
-    assert post.kwargs["cookies"] == {"is_login": "1"}
+    assert post.kwargs["headers"]["Cookie"] == "is_login=1"
     get = client._session.get.call_args
     assert get.args[0].path == f"/cgi-bin/luci/;stok={STOK}/admin/status/overview"
-    assert get.kwargs["cookies"]["sysauth"] == COOKIE
+    assert get.kwargs["headers"]["Cookie"] == f"is_login=1; sysauth={COOKIE}; stok={STOK}"
     assert not get.kwargs["allow_redirects"]
     assert state.model == "WAX214"
     assert state.device_name == "Office & Lab"
@@ -203,3 +203,65 @@ async def test_unsupported_controls_are_hidden_for_both_revisions():
             add = Mock()
             await setup(hass, SimpleNamespace(entry_id="entry"), add)
             add.assert_not_called()
+
+
+async def test_v2_hardware_empty_model_and_array_associations():
+    """Reproduce the V1.0.2.5 status and two-radio client shapes from #14."""
+    script = STATE_JS.replace("'WAX220'", "''").replace("V1.0.3.6", "V1.0.2.5")
+    data = {"wifinets": []}
+    for radio in range(2):
+        stations = [None, False, "", 0]
+        stations.extend({"mac": f"aa:bb:cc:dd:{radio:02x}:{index:02x}", "hostname": f"client-{radio}-{index}", "ipaddr": f"192.0.2.{20 + radio * 17 + index}", "MODE": "11ax"} for index in range(17))
+        data["wifinets"].append({"device": f"wifi{radio}", "opmode": "ap", "networks": [{"ssid": f"ssid-{radio}", "up": True, "assoclist": stations}]})
+    login = response({"status": 0}, headers={"Set-Cookie": "jwt_local=abc+/def==; HttpOnly; Path=/"})
+    client = make_client([response('<title>NETGEAR WAX214v2 </title>'), response(LOGIN_JS), response(STATE_HTML), response(script), response(CLIENT_JS)], [login, response(data)], cls=NetgearWax214V2Client)
+    state = await client.async_get_state()
+    clients = await client.async_get_wireless_clients([])
+    assert state.model == "WAX214v2"
+    assert state.firmware_version == "V1.0.2.5"
+    assert state.serial_number == "TEST123"
+    assert len(clients) == state.total_number_of_devices == 34
+    assert {item.radio for item in clients} == {"wifi0", "wifi1"}
+    assert {item.ssid for item in clients} == {"ssid-0", "ssid-1"}
+    request = client._session.get.call_args_list[2]
+    assert request.kwargs["headers"]["Cookie"] == "jwt_local=abc+/def=="
+    assert "cookies" not in request.kwargs
+    # Exercise aiohttp's actual request header construction without the network.
+    wire = aiohttp.ClientRequest("GET", request.args[0], headers=request.kwargs["headers"])
+    assert wire.headers["Cookie"] == "jwt_local=abc+/def=="
+
+
+@pytest.mark.parametrize("title", ["WAX220", "Unknown", ""])
+async def test_empty_model_fallback_still_rejects_wrong_device(title):
+    client = make_client([response(f"<title>NETGEAR {title}</title>"), response(LOGIN_JS), response(STATE_HTML), response(STATE_JS.replace("'WAX220'", "''"))], [response({"status": 0})], cls=NetgearWax214V2Client)
+    with pytest.raises(ValueError, match="selected device"):
+        await client.async_get_state()
+
+
+@pytest.mark.parametrize("value", ["invalid;cookie", "invalid\r\nInjected: value", '"quoted"'])
+async def test_unsafe_cookie_is_rejected_without_sending_request(value):
+    client = make_client(cls=NetgearWax214V2Client)
+    client._cookies = {"jwt_local": value}
+    with pytest.raises(ValueError, match="Invalid management session cookie"):
+        await client._request("/device_status.htm")
+    client._session.get.assert_not_called()
+
+
+@pytest.mark.parametrize("associations", [[], {}, [None, False, "", 0], {"missing": None}])
+async def test_empty_association_shapes_are_valid(associations):
+    import copy
+    client = make_client(cls=NetgearWax214V2Client)
+    data = copy.deepcopy(CLIENTS)
+    data["wifinets"][0]["networks"][0]["assoclist"] = associations
+    assert client._parse_clients(data) == []
+
+
+@pytest.mark.parametrize("associations", [None, "bad", 1, ["bad"], [True]])
+async def test_malformed_associations_still_raise(associations):
+    import copy
+    client = make_client(cls=NetgearWax214V2Client)
+    data = copy.deepcopy(CLIENTS)
+    data["wifinets"][0]["networks"][0]["assoclist"] = associations
+    with pytest.raises(ValueError):
+        client._parse_clients(data)
+    assert client._client_count is None

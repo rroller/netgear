@@ -60,7 +60,7 @@ async def test_login_status_and_clients():
     assert calls[0].kwargs["data"] == {"anticsrf": "login-token", "submitType": "sso_login", "username": "admin", "password": "private-password"}
     assert calls[1].kwargs["data"] == {"anticsrf": "clients-token", "submitType": "get_lan_dev"}
     assert calls[1].args[0].path == "/apply.cgi"
-    assert calls[1].kwargs["cookies"] == {"sysauth": "private-cookie"}
+    assert calls[1].kwargs["headers"]["Cookie"] == "sysauth=private-cookie"
     assert all(call.kwargs["allow_redirects"] is False for call in client._session.get.call_args_list + calls)
 
 

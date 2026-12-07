@@ -15,7 +15,8 @@ from homeassistant.config_entries import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady, ConfigEntryAuthFailed
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from aiohttp import DummyCookieJar
+from homeassistant.helpers.aiohttp_client import async_get_clientsession, async_create_clientsession
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
@@ -197,8 +198,13 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
         # TODO: Support multiple clients here
         self._device_type = device_type
         client_class = {"wac104": NetgearWac104Client, "wax220": NetgearWax220Client, "wax214": NetgearWax214Client, "wax214v2": NetgearWax214V2Client}.get(device_type, NetgearWaxClient)
-        self.client: NetgearClient = client_class(username, password, address, port,
-                                                      async_get_clientsession(hass, verify_ssl=False))
+        # CGI/LuCI clients manage exact cookie values themselves. A shared jar
+        # would quote JWTs again and could mix sessions for APs on one hostname.
+        session = (async_create_clientsession(hass, verify_ssl=False, auto_cleanup=False, cookie_jar=DummyCookieJar())
+                   if device_type in ("wax220", "wax214", "wax214v2")
+                   else async_get_clientsession(hass, verify_ssl=False))
+        self._owned_session = session if device_type in ("wax220", "wax214", "wax214v2") else None
+        self.client: NetgearClient = client_class(username, password, address, port, session)
         options = options or {}
         self._update_lock = asyncio.Lock()
         self._clients_interval = options.get(CONF_CLIENTS_INTERVAL, DEFAULT_CLIENTS_INTERVAL)
@@ -245,7 +251,9 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
         """Release callbacks and flush dismissal history on unload or shutdown."""
         self._presence_source_active = False
         self._async_publish_presence(False)
-        self._unsub_notifications()
+        if self._unsub_notifications is not None:
+            self._unsub_notifications()
+            self._unsub_notifications = None
         await super().async_shutdown()
         if self._notification_store_dirty:
             await self._notification_store.async_save(self._notification_store_data())
@@ -287,6 +295,10 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
         except Exception:
             # A device failure must not prevent local cleanup during unload.
             _LOGGER.debug("Failed to log out", exc_info=True)
+        finally:
+            if self._owned_session is not None:
+                self._owned_session.detach()
+                self._owned_session = None
 
     @callback
     def _async_publish_presence(self, reliable):
@@ -550,6 +562,9 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
 
     def get_model(self) -> str:
         return self._state.model
+
+    def get_serial_number(self):
+        return self._state.serial_number
 
     def get_firmware_version(self) -> str:
         return self._state.firmware_version

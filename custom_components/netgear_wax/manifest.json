@@ -28,6 +28,12 @@
       "hostname": "wac104*"
     },
     {
+      "hostname": "wax214*"
+    },
+    {
+      "hostname": "wax220*"
+    },
+    {
       "registered_devices": true
     }
   ],
