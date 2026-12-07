@@ -1,6 +1,6 @@
 """Netgear API Client."""
 import abc
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import List, Dict, Optional
 
 
@@ -35,6 +35,16 @@ class WirelessClient:
     username: str = ""
 
 
+@dataclass(frozen=True)
+class InterfaceStatistics:
+    """Packet counters and instantaneous byte rates, not cumulative byte totals."""
+
+    tx_packets: int
+    rx_packets: int
+    tx_rate: float
+    rx_rate: float
+
+
 @dataclass(unsafe_hash=True)
 class DeviceState:
     ssid: str = ""
@@ -48,6 +58,7 @@ class DeviceState:
     total_number_of_devices: int = 0
     # Key is: wlan0, wlan1, etc
     stats: Dict[str, Stat] = None
+    interface_stats: dict[str, InterfaceStatistics] = field(default_factory=dict)
 
 
 class NetgearAuthenticationError(ValueError):
@@ -57,6 +68,7 @@ class NetgearAuthenticationError(ValueError):
 class NetgearClient(abc.ABC):
     """ NetgearWaxClient is the client for accessing Netgear WAX access points """
 
+    interface_statistic_interfaces = ()
     supports_firmware = True
     supports_reboot = True
     supports_ssid_control = True

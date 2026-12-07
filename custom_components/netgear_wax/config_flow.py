@@ -56,6 +56,8 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         self._discovered_address = None
         self._discovered_mac = None
         self._discovered_port = 443
+        self._discovered_family = "wax"
+        self._scan_protocol = "https"
         self._scan_subnet = ""
         self._scan_task = None
         self._scan_results = {}
@@ -81,7 +83,12 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         # Generic NETGEAR hostnames also belong to routers and switches. Verify
         # the firmware login page before offering an AP configuration card.
         try:
-            model = await self._async_probe_access_point(address, 443)
+            if discovery_info.hostname.lower().startswith("wac104"):
+                model = await self._async_probe_access_point(address, 80, "http")
+                self._discovered_port = 80
+                self._discovered_family = "wac104"
+            else:
+                model = await self._async_probe_access_point(address, 443)
         except (aiohttp.ClientError, TimeoutError):
             return self.async_abort(reason="cannot_connect")
         if model is None:
@@ -91,11 +98,11 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         self.context["title_placeholders"] = {"name": discovery_info.hostname or address}
         return await self.async_step_user()
 
-    async def _async_probe_access_point(self, address, port):
+    async def _async_probe_access_point(self, address, port, protocol="https"):
         """Identify an AP without credentials or following redirects."""
         session = async_get_clientsession(self.hass, verify_ssl=False)
         async with session.get(
-            URL.build(scheme="https", host=address, port=port),
+            URL.build(scheme=protocol, host=address, port=port, path="/currentsetting.htm" if protocol == "http" else ""),
             allow_redirects=False, timeout=aiohttp.ClientTimeout(total=3),
         ) as response:
             response.raise_for_status()
@@ -109,6 +116,8 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                 content.extend(chunk)
                 if b"</title>" in content.lower():
                     break
+        if protocol == "http":
+            return "WAC104" if re.search(r"^Model\s*=\s*WAC104\s*$", content.decode("utf-8", errors="replace"), re.M | re.I) else None
         match = re.search(
             r"<title>\s*NETGEAR\s+((?:WAX6|WAC5|WBE7)(?:\d{2}|xx)[a-z]*)\s*</title>",
             content.decode("utf-8", errors="replace"), re.IGNORECASE,
@@ -124,6 +133,7 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         values = user_input or {}
         return vol.Schema({
             vol.Required("subnet", default=values.get("subnet", self._scan_subnet)): str,
+            vol.Required("protocol", default=values.get("protocol", self._scan_protocol)): vol.In({"https": "HTTPS (WAX/WAC5xx/WBE)", "http": "HTTP (WAC104)"}),
             vol.Required(CONF_PORT, default=values.get(CONF_PORT, self._discovered_port)):
                 vol.All(vol.Coerce(int), vol.Range(min=1, max=65535)),
         })
@@ -139,6 +149,7 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
             except ValueError:
                 errors["subnet"] = "invalid_subnet"
             else:
+                self._scan_protocol = user_input.get("protocol", "https")
                 self._scan_subnet = str(network)
                 self._discovered_port = int(user_input[CONF_PORT])
                 self._scan_results = {}
@@ -155,7 +166,10 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         async def probe(address):
             async with semaphore:
                 try:
-                    model = await self._async_probe_access_point(address, self._discovered_port)
+                    if self._scan_protocol == "http":
+                        model = await self._async_probe_access_point(address, self._discovered_port, "http")
+                    else:
+                        model = await self._async_probe_access_point(address, self._discovered_port)
                 except (aiohttp.ClientError, TimeoutError):
                     return None
                 return (address, model) if model else None
@@ -210,6 +224,7 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
             if address not in self._scan_results:
                 return self.async_abort(reason="not_supported")
             self._discovered_address = address
+            self._discovered_family = "wac104" if self._scan_protocol == "http" else "wax"
             return await self._show_config_form(None)
         return self.async_show_form(step_id="scan_select", data_schema=vol.Schema({
             vol.Required(CONF_ADDRESS): vol.In(self._scan_results)
@@ -314,8 +329,8 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
             step_id="user",
             data_schema=vol.Schema(
                 {
-                    vol.Required(CONF_DEVICE_TYPE, default=(user_input or {}).get(CONF_DEVICE_TYPE, "wax")):
-                        vol.In({"wax": "WAX / WAC5xx / WBE", "wac104": "WAC104 (experimental, HTTP, read-only)", "wax220": "WAX220 (experimental, HTTPS, read-only)", "wax214": "WAX214 original (experimental, HTTPS, read-only)", "wax214v2": "WAX214v2 (experimental, HTTPS, read-only)"}),
+                    vol.Required(CONF_DEVICE_TYPE, default=(user_input or {}).get(CONF_DEVICE_TYPE, self._discovered_family)):
+                        vol.In({"wax": "WAX / WAC5xx / WBE", "wac104": "WAC104 (HTTP)", "wax220": "WAX220 (experimental, HTTPS, read-only)", "wax214": "WAX214 original (experimental, HTTPS, read-only)", "wax214v2": "WAX214v2 (experimental, HTTPS, read-only)"}),
                     vol.Required(CONF_USERNAME, default="admin"): str,
                     vol.Required(CONF_PASSWORD): str,
                     vol.Required(CONF_ADDRESS, default=(user_input or {}).get(CONF_ADDRESS, self._discovered_address or "")): str,

@@ -1,6 +1,8 @@
 """Switch platform for netgear_wax."""
 import logging
 import time
+import aiohttp
+from homeassistant.exceptions import HomeAssistantError
 from typing import List
 
 from homeassistant.core import HomeAssistant
@@ -49,18 +51,23 @@ class NetgearSsidBinarySwitch(NetgearBaseEntity, SwitchEntity):
         """Turn on the ssid"""
         self._last_flipped_time = time.time()
         self._last_flipped_state = True
-        self.hass.async_create_task(self.work_on(True))
+        await self.work_on(True)
 
     async def async_turn_off(self, **kwargs):  # pylint: disable=unused-argument
         """Turn off the ssid"""
         self._last_flipped_time = time.time()
         self._last_flipped_state = False
-        self.hass.async_create_task(self.work_on(False))
+        await self.work_on(False)
 
     async def work_on(self, enabled: bool):
         ssids = self._coordinator.get_ssids_by_ssid_id(self._ssid_id)
-        await self._coordinator.client.async_enable_ssid(ssids, enabled)
-        await self._coordinator.async_refresh()
+        try:
+            async with self._coordinator._update_lock:
+                await self._coordinator.client.async_enable_ssid(ssids, enabled)
+            await self._coordinator.async_refresh()
+        except (aiohttp.ClientError, ValueError, TimeoutError) as error:
+            self._last_flipped_time = 0
+            raise HomeAssistantError("Wireless change could not be confirmed; check the AP before retrying") from error
 
 
     @property

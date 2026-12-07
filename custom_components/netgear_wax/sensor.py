@@ -35,6 +35,10 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
             if lan in stats:
                 sensors.append(NetgearInterfaceTrafficSensor(coordinator, entry, f"{lan} traffic", lan))
 
+    for interface in coordinator.client.interface_statistic_interfaces:
+        for metric in ("tx_packets", "rx_packets", "tx_rate", "rx_rate"):
+            sensors.append(NetgearInterfaceStatisticSensor(coordinator, entry, interface, metric))
+
     async_add_devices(sensors)
 
 
@@ -205,3 +209,21 @@ class NetgearMacSensor(NetgearSensor):
     @property
     def icon(self) -> str:
         return LAN_ICON
+
+
+class NetgearInterfaceStatisticSensor(NetgearSensor):
+    """WAC104 reports packet counters and byte rates, not byte totals."""
+
+    def __init__(self, coordinator, entry, interface, metric):
+        super().__init__(coordinator, entry, f"{interface} {metric.replace('_', ' ')}")
+        self._interface = interface
+        self._metric = metric
+        rate = metric.endswith("_rate")
+        self._device_class = SensorDeviceClass.DATA_RATE if rate else None
+        self._attr_native_unit_of_measurement = "B/s" if rate else "packets"
+        self._attr_state_class = SensorStateClass.MEASUREMENT if rate else SensorStateClass.TOTAL_INCREASING
+
+    @property
+    def native_value(self):
+        stats = self._coordinator._state.interface_stats.get(self._interface)
+        return getattr(stats, self._metric) if stats is not None else None

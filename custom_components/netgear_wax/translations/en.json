@@ -22,7 +22,8 @@
         "description": "Scan a private IPv4 subnet of up to 256 addresses (for example, 192.168.1.0/24). Enter the HTTPS port used by your APs. No login is attempted during the scan.",
         "data": {
           "subnet": "Subnet (CIDR)",
-          "port": "HTTPS port"
+          "port": "HTTPS port",
+          "protocol": "Management protocol (use HTTP and port 80 for WAC104)"
         }
       },
       "scan_select": {
