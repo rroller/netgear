@@ -30,6 +30,7 @@ class NetgearBaseEntity(CoordinatorEntity):
             "manufacturer": "Netgear",
             "configuration_url": self._coordinator.get_configuration_url(),
             "sw_version": self._coordinator.get_firmware_version(),
+            "serial_number": self._coordinator.get_serial_number() or None,
         }
     # See extra_state_attributes for extra data. CoordinatorEntity keeps
     # should_poll disabled and writes new state after coordinator refreshes.

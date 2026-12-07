@@ -72,7 +72,7 @@ async def test_dhcp_offers_prefilled_form_and_requires_credentials(discovery_env
     response.content.read.assert_awaited_once_with(4096)
 
 
-@pytest.mark.parametrize("title", ["NETGEAR Router", "NETGEAR WAX220", "Other vendor WAX610", "NETGEAR"])
+@pytest.mark.parametrize("title", ["NETGEAR Router", "NETGEAR WAX218", "Other vendor WAX610", "NETGEAR"])
 async def test_generic_netgear_devices_are_not_offered(discovery_env, title):
     """Only the verified WAX6xx/WAC5xx login pages should produce discovery cards."""
     hass, _, response = discovery_env
@@ -418,3 +418,40 @@ async def test_http_scan_selection_prefills_wac104_and_custom_port(discovery_env
     assert submitted["device_type"] == "wac104"
     assert submitted["port"] == "8080"
     assert all(call.args[2] == "http" for call in probe.call_args_list)
+
+
+@pytest.mark.parametrize("model,family", [("WAX214v2", "wax214v2"), ("WAX214", "wax214"), ("WAX220", "wax220")])
+async def test_sysauth_discovery_selects_verified_family(discovery_env, model, family):
+    hass, session, response = discovery_env
+    response.content.read.side_effect = [b'<script>// redirect_flag\nvar page="sysauth.htm";</script>', b"", f'<title>NETGEAR {model} </title>'.encode()]
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "dhcp"}, data=discovery())
+    assert result["type"] == "form"
+    assert result["data_schema"]({"password": "secret"})["device_type"] == family
+    assert [call.args[0].path for call in session.get.call_args_list] == ["/", "/sysauth.htm"]
+    for call in session.get.call_args_list:
+        assert "auth" not in call.kwargs and "cookies" not in call.kwargs
+        assert call.kwargs["timeout"].total == 3
+        assert call.kwargs["allow_redirects"] is False
+
+
+@pytest.mark.parametrize("model,family", [("WAX214v2", "wax214v2"), ("WAX214", "wax214"), ("WAX220", "wax220"), ("WAX610", "wax")])
+async def test_https_scan_selects_family_for_model(discovery_env, model, family):
+    hass, _, _ = discovery_env
+    with patch.object(NetgearFlowHandler, "_async_probe_access_point", new=AsyncMock(return_value=model)):
+        progress = await start_scan(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        result = await hass.config_entries.flow.async_configure(progress["flow_id"])
+        assert result["step_id"] == "scan_select"
+        result = await hass.config_entries.flow.async_configure(progress["flow_id"], {"address": "192.0.2.1"})
+    assert result["data_schema"]({"password": "secret"})["device_type"] == family
+
+
+async def test_sysauth_probe_does_not_follow_foreign_redirect(discovery_env):
+    hass, session, response = discovery_env
+    response.content.read.side_effect = [b'var page="https://foreign.example/sysauth.htm";', b""]
+    # Even a supplied foreign URL only triggers the fixed local login endpoint.
+    response.status = 302
+    flow = NetgearFlowHandler()
+    flow.hass = hass
+    assert await flow._async_probe_access_point("192.0.2.10", 443) is None
+    assert session.get.call_count == 1

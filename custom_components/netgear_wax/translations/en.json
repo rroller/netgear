@@ -59,7 +59,9 @@
       "invalid_response": "The access point returned an unexpected response. Its firmware or API may be incompatible. Enable debug logging for details.",
       "invalid_subnet": "Enter a private IPv4 subnet with at most 256 addresses (/24 or smaller).",
       "no_devices": "No new supported access points found. Check the subnet, port and routing, or use manual setup.",
-      "scan_failed": "The scan could not complete. Try again or use manual setup."
+      "scan_failed": "The scan could not complete. Try again or use manual setup.",
+      "session_busy": "Another administrator is logged into the access point. Log out of its web UI and try again.",
+      "invalid_address": "Enter a hostname or IP address without https://, a path, or a port. Enter the port in the Port field."
     },
     "abort": {
       "single_instance_allowed": "Only a single instance is allowed.",

@@ -9,7 +9,7 @@ import aiohttp
 
 from .client import DeviceState, NetgearAuthenticationError
 from .client_names import normalize_mac
-from .client_wax220 import NetgearWax220Client, _Identity, _SessionExpired, _js_string
+from .client_wax220 import NetgearWax220Client, NetgearSessionBusyError, _Identity, _SessionExpired, _js_string
 
 
 class NetgearWax214V2Client(NetgearWax220Client):
@@ -58,7 +58,7 @@ class NetgearWax214Client(NetgearWax220Client):
         headers = self._last_response_headers
         location = headers.get("Location", "")
         if "multi_login" in location or "multi_login" in document:
-            raise ValueError("WAX214 already has an administrator session; log out of its web UI")
+            raise NetgearSessionBusyError("WAX214 already has an administrator session; log out of its web UI")
         cookie_headers = headers.getall("Set-Cookie", []) if hasattr(headers, "getall") else [headers.get("Set-Cookie", "")]
         matches = re.findall(r"[;/]stok=([a-fA-F0-9]{16,128})(?=[/;\s]|$)", "\n".join([location, *cookie_headers]))
         if not self._cookies.get("sysauth") or not matches:
