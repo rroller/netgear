@@ -65,6 +65,7 @@ STATE_REQUEST_DATA = {
             "productId": "",
             "totalNumberOfDevices": "",
             "sysSerialNumber": "",
+            "DeviceInfo": {"UpTime": ""},
             "ethernetMacAddress": "",
             "sysVersion": "",
             "FiveGhzSupport": {},

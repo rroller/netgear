@@ -9,6 +9,7 @@ import aiohttp
 
 from .client import DeviceState, NetgearAuthenticationError
 from .client_names import normalize_mac
+from .uptime import parse_uptime
 from .client_wax220 import NetgearWax220Client, NetgearSessionBusyError, _Identity, _SessionExpired, _js_string
 
 
@@ -80,11 +81,16 @@ class NetgearWax214Client(NetgearWax220Client):
         # repSpecHTML only decodes the server-escaped string; never execute JS.
         name_document = re.sub(r"\bSystemName\s*=\s*repSpecHTML\(\s*", "SystemName = ", document)
         self._state = DeviceState(
+            uptime_seconds=await self._optional_uptime(),
             model=self.model_name, device_name=unescape(_js_string(name_document, "SystemName")) or self.model_name,
             mac_address=mac, serial_number=fields.get("Device_Serial_Number_text", "").strip(),
             firmware_version=firmware, total_number_of_devices=self._client_count, stats={},
         )
         return self._state
+
+    async def _read_uptime(self, script=None):
+        result = json.loads(await self._request(self._path("status/overview") + "?status=2"))
+        return parse_uptime(result.get("uptime")) if isinstance(result, dict) else None
 
     async def _read_clients(self):
         result = json.loads(await self._request(self._path("status/overview") + "?status=1"))
