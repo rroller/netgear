@@ -216,11 +216,14 @@ be disabled in Configure independently of firmware bell notifications.
 
 ### AP uptime
 
-Each access point has an **Uptime** diagnostic sensor showing the elapsed time
+Each access point has an **Uptime** diagnostic sensor, enabled by default when
+the Sensor platform is enabled, showing the elapsed time
 since its last reboot. It uses device-reported system uptime, updates with the
 AP status polling interval, and resets when the AP restarts. No SNMP or SSH is
 required. The native unit is seconds; Home Assistant can display another duration
-unit. WAX firmware that reports only days/hours/minutes retains that resolution.
+unit. The default display is hours with one decimal place (for example, **46.7 h**).
+Existing entities may retain their saved unit; change it in the entity settings
+if needed. WAX firmware that reports only days/hours/minutes retains that resolution.
 
 Supported sources are the WAX/WAC5xx/WBE JSON API, WAC104 system status, the
 WAX220/WAX214v2 device-info read action, and original WAX214 LuCI system status.
