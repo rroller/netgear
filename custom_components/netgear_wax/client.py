@@ -58,6 +58,7 @@ class DeviceState:
     total_number_of_devices: int = 0
     # Key is: wlan0, wlan1, etc
     stats: Dict[str, Stat] = None
+    uptime_seconds: float | None = None
     interface_stats: dict[str, InterfaceStatistics] = field(default_factory=dict)
 
 

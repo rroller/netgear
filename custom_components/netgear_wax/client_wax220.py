@@ -2,6 +2,7 @@
 
 import ast
 import json
+import logging
 import re
 from html import unescape
 from html.parser import HTMLParser
@@ -11,6 +12,9 @@ from yarl import URL
 
 from .client import DeviceState, NetgearAuthenticationError, NetgearClient, WirelessClient
 from .client_names import normalize_mac
+from .uptime import parse_uptime
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class NetgearSessionBusyError(ValueError):
@@ -203,11 +207,36 @@ class NetgearWax220Client(NetgearClient):
         if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac) or not firmware:
             raise ValueError(f"{self.model_name} status is missing device identity")
         self._state = DeviceState(
+            uptime_seconds=await self._optional_uptime(script),
             model=model, device_name=_js_string(script, "devicename") or model,
             serial_number=fields.get("Device_Serial_Number_text", "").strip(),
             mac_address=mac, firmware_version=firmware, total_number_of_devices=self._client_count, stats={},
         )
         return self._state
+
+    async def _optional_uptime(self, script=None):
+        try:
+            return await self._read_uptime(script)
+        except NetgearAuthenticationError:
+            raise
+        except (aiohttp.ClientError, ValueError, TimeoutError):
+            _LOGGER.debug("Optional AP uptime could not be read")
+            return None
+
+    async def _read_uptime(self, script):
+        # Bind URL and token to the sync_deviceinfo function, not another form.
+        match = re.search(r"function\s+sync_deviceinfo\s*\([^)]*\)\s*\{(.*?)(?=\bfunction\s|\Z)", script, re.S)
+        if not match:
+            return None
+        section = match[1]
+        url = re.search(r"\burl\s*:\s*['\"]([^'\"<>]+)['\"]", section)
+        if not url:
+            return None
+        path = unescape(url[1])
+        if self._base_url.join(URL(path)).path != "/apply.cgi":
+            raise ValueError("Unsupported uptime request URL")
+        result = json.loads(await self._request(path, data={"anticsrf": _token(section), "submitType": "sync_deviceinfo", "time": 1, "mem": 1}))
+        return parse_uptime(result.get("uptime")) if isinstance(result, dict) else None
 
     async def async_get_ssids(self):
         return []

@@ -52,7 +52,7 @@ def make_client(gets=(), posts=(), cls=NetgearWax214Client):
 
 @pytest.mark.parametrize("redirect", [False, True])
 async def test_original_login_and_status(redirect):
-    client = make_client([response(STATUS)], [login_response(redirect)])
+    client = make_client([response(STATUS), response({"uptime": 123})], [login_response(redirect)])
     state = await client.async_get_state()
     post = client._session.post.call_args
     assert post.args[0].path == "/cgi-bin/luci"
@@ -115,7 +115,7 @@ async def test_foreign_login_redirect_is_not_followed():
 
 
 async def test_expired_luci_session_is_renewed_once():
-    client = make_client([response(status=302, headers={"Location": "/cgi-bin/luci"}), response(STATUS)], [login_response()])
+    client = make_client([response(status=302, headers={"Location": "/cgi-bin/luci"}), response(STATUS), response({"uptime": 123})], [login_response()])
     client._logged_in = True
     client._stok = "a" * 32
     assert (await client.async_get_state()).model == "WAX214"

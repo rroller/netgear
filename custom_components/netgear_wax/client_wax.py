@@ -19,6 +19,7 @@ from custom_components.netgear_wax.client import (
     Stat,
     WirelessClient,
 )
+from custom_components.netgear_wax.uptime import parse_uptime
 from custom_components.netgear_wax.const import STATE_REQUEST_DATA
 from custom_components.netgear_wax.utils import parse_human_string, safe_cast
 
@@ -146,6 +147,8 @@ class NetgearWaxClient(NetgearClient):
             self._internet_connectivity_check = time.monotonic()
 
         state = DeviceState()
+        info = monitor.get("DeviceInfo")
+        state.uptime_seconds = parse_uptime(info.get("UpTime")) if isinstance(info, dict) else None
         state.firmware_version = monitor["sysVersion"]
         state.device_name = result["system"]["basicSettings"]["apName"]
         state.model = monitor["productId"]

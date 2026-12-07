@@ -13,6 +13,7 @@ from yarl import URL
 from .client import DeviceState, NetgearAuthenticationError, NetgearClient, WirelessClient, Ssid, InterfaceStatistics
 from .client_names import normalize_mac
 from .wac104_forms import Forms
+from .uptime import parse_uptime
 
 _LOGGER = logging.getLogger(__name__)
 FIRMWARE_TIMEOUT = 900
@@ -181,6 +182,7 @@ class NetgearWac104Client(NetgearClient):
         self._state = DeviceState(
             mac_address=mac, model="WAC104", device_name=fields.get("4509") or "WAC104",
             serial_number=fields.get("3221", ""), firmware_version=firmware,
+            uptime_seconds=parse_uptime(fields.get("649")),
             total_number_of_devices=self._client_count, stats={},
             firmware_update_available=self._firmware_available, firmware_latest_version=self._firmware_latest,
         )

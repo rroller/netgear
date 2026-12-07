@@ -4,6 +4,7 @@ from typing import List
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.core import HomeAssistant
+from homeassistant.const import UnitOfTime, EntityCategory
 from custom_components.netgear_wax import NetgearDataUpdateCoordinator
 
 from .const import (
@@ -21,6 +22,7 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
         NetgearTotalDevicesSensor(coordinator, entry, "Connected Clients"),
         NetgearAddressSensor(coordinator, entry, "IP"),
         NetgearMacSensor(coordinator, entry, "MAC"),
+        NetgearUptimeSensor(coordinator, entry, "Uptime"),
     ]
 
     if coordinator.client.supports_firmware:
@@ -227,3 +229,20 @@ class NetgearInterfaceStatisticSensor(NetgearSensor):
     def native_value(self):
         stats = self._coordinator._state.interface_stats.get(self._interface)
         return getattr(stats, self._metric) if stats is not None else None
+
+
+class NetgearUptimeSensor(NetgearSensor):
+    """Elapsed system uptime from the AP, reset naturally on reboot."""
+
+    _attr_native_unit_of_measurement = UnitOfTime.SECONDS
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:timer-outline"
+
+    def __init__(self, coordinator, entry, sensor_type):
+        super().__init__(coordinator, entry, sensor_type)
+        self._device_class = SensorDeviceClass.DURATION
+
+    @property
+    def native_value(self):
+        return self._coordinator._state.uptime_seconds

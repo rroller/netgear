@@ -214,6 +214,21 @@ response is reported as an error; check the AP before trying again. Reboot is
 blocked while the integration is installing firmware. The button platform can
 be disabled in Configure independently of firmware bell notifications.
 
+### AP uptime
+
+Each access point has an **Uptime** diagnostic sensor showing the elapsed time
+since its last reboot. It uses device-reported system uptime, updates with the
+AP status polling interval, and resets when the AP restarts. No SNMP or SSH is
+required. The native unit is seconds; Home Assistant can display another duration
+unit. WAX firmware that reports only days/hours/minutes retains that resolution.
+
+Supported sources are the WAX/WAC5xx/WBE JSON API, WAC104 system status, the
+WAX220/WAX214v2 device-info read action, and original WAX214 LuCI system status.
+The CGI/LuCI families make one additional read per status refresh when their
+uptime action is available. Missing, unsupported or malformed uptime is shown as
+unknown without making basic monitoring unavailable. Uptime is not estimated
+from Home Assistant's runtime or carried forward after a failed read.
+
 ### WAC104 support and additional controls
 
 Basic WAC104 monitoring has been confirmed by an owner. Select **WAC104 (HTTP)**

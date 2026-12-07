@@ -1456,7 +1456,7 @@ async def test_wax214_revisions_select_correct_adapter(coordinator, family, clie
 
 async def test_original_wax214_coordinator_never_issues_firmware_commands(coordinator):
     from tests.test_wax214 import make_client, response, login_response, STATUS
-    adapter = make_client([response(STATUS), response({"wifinets": []}), response({"info": []})], [login_response()])
+    adapter = make_client([response(STATUS), response({"uptime": 123}), response({"wifinets": []}), response({"info": []})], [login_response()])
     coordinator.client = adapter
     coordinator._device_type = "wax214"
     adapter.check_for_firmware_updates = AsyncMock()
