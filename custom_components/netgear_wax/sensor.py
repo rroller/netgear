@@ -234,6 +234,7 @@ class NetgearInterfaceStatisticSensor(NetgearSensor):
 class NetgearUptimeSensor(NetgearSensor):
     """Elapsed system uptime from the AP, reset naturally on reboot."""
 
+    _attr_entity_registry_enabled_default = True
     _attr_native_unit_of_measurement = UnitOfTime.SECONDS
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_entity_category = EntityCategory.DIAGNOSTIC

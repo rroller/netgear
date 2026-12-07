@@ -216,7 +216,8 @@ be disabled in Configure independently of firmware bell notifications.
 
 ### AP uptime
 
-Each access point has an **Uptime** diagnostic sensor showing the elapsed time
+Each access point has an **Uptime** diagnostic sensor, enabled by default when
+the Sensor platform is enabled, showing the elapsed time
 since its last reboot. It uses device-reported system uptime, updates with the
 AP status polling interval, and resets when the AP restarts. No SNMP or SSH is
 required. The native unit is seconds; Home Assistant can display another duration
