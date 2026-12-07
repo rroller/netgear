@@ -25,6 +25,9 @@
       "hostname": "wbe7*"
     },
     {
+      "hostname": "wac104*"
+    },
+    {
       "registered_devices": true
     }
   ],

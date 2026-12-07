@@ -37,7 +37,7 @@ def make_client(pages, status=200):
     session = Mock()
     responses = []
     for page in pages:
-        response = Mock(status=status)
+        response = Mock(status=status, headers={})
         response.content.read = AsyncMock(side_effect=[page.encode(), b""])
         if status >= 400:
             response.raise_for_status.side_effect = aiohttp.ClientResponseError(Mock(), (), status=status)
@@ -115,17 +115,16 @@ async def test_pages_are_read_until_eof_and_size_is_bounded():
         await client._get("/currentsetting.htm")
 
 
-async def test_unsupported_action_platforms_are_not_created():
+async def test_control_platforms_are_created():
     from custom_components.netgear_wax.button import async_setup_entry as buttons
     from custom_components.netgear_wax.update import async_setup_entry as updates
-    from custom_components.netgear_wax.switch import async_setup_entry as switches
     client = make_client([])
-    coordinator = SimpleNamespace(client=client)
+    coordinator = SimpleNamespace(client=client, get_device_name=lambda: "AP")
     hass = SimpleNamespace(data={DOMAIN: {"entry": coordinator}})
-    for setup in (buttons, updates, switches):
+    for setup in (buttons, updates):
         add = Mock()
         await setup(hass, SimpleNamespace(entry_id="entry"), add)
-        add.assert_not_called()
+        assert len(add.call_args.args[0]) == 1
 
 
 @pytest.mark.parametrize("page", [HEADER + ROW, HEADER + "<tr><td>partial</table>"])

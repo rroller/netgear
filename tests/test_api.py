@@ -1381,11 +1381,14 @@ async def test_wac104_coordinator_reads_without_firmware_commands(coordinator):
     from tests.test_wac104 import make_client, STATUS, HEADER
     adapter = make_client(["Model=WAC104\n", STATUS, HEADER + "</table>"])
     assert isinstance(adapter, NetgearWac104Client)
+    adapter._radio_form = AsyncMock(return_value=("/setup.cgi", {"h_enable_ap": "enable", "h_enable_ap_an": "disable"}))
+    adapter._read_statistics = AsyncMock(return_value={})
     coordinator.client = adapter
     coordinator._device_type = "wac104"
     adapter.check_for_firmware_updates = AsyncMock()
     await coordinator._async_update_data()
-    adapter.check_for_firmware_updates.assert_not_called()
+    adapter.check_for_firmware_updates.assert_awaited_once()
+    assert len(coordinator.get_ssids()) == 2
     assert coordinator.get_model() == "WAC104"
     assert coordinator.total_number_of_devices() == 0
     assert coordinator.get_firmware_version() == "V1.0.4.21"
@@ -1500,3 +1503,22 @@ async def test_presence_receives_only_fresh_client_lists_and_explicit_failures(c
     manager.update_source.reset_mock()
     await coordinator.async_shutdown()
     manager.update_source.assert_called_once_with(coordinator, False)
+
+
+async def test_wac104_statistic_entities_use_correct_units_and_missing_data(coordinator):
+    from custom_components.netgear_wax.client import InterfaceStatistics
+    from custom_components.netgear_wax.sensor import NetgearInterfaceStatisticSensor
+    from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
+    coordinator._state = DeviceState(device_name="WAC104", interface_stats={"lan": InterfaceStatistics(100, 200, 10.5, 20)})
+    packets = NetgearInterfaceStatisticSensor(coordinator, SimpleNamespace(), "lan", "tx_packets")
+    rate = NetgearInterfaceStatisticSensor(coordinator, SimpleNamespace(), "lan", "rx_rate")
+    assert packets.native_value == 100
+    assert packets.native_unit_of_measurement == "packets"
+    assert packets.state_class == SensorStateClass.TOTAL_INCREASING
+    assert rate.native_value == 20
+    assert rate.native_unit_of_measurement == "B/s"
+    assert rate.device_class == SensorDeviceClass.DATA_RATE
+    assert rate.state_class == SensorStateClass.MEASUREMENT
+    coordinator._state.interface_stats = {}
+    assert rate.native_value is None
+    assert packets.native_value is None

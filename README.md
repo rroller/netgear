@@ -214,35 +214,51 @@ response is reported as an error; check the AP before trying again. Reboot is
 blocked while the integration is installing firmware. The button platform can
 be disabled in Configure independently of firmware bell notifications.
 
-### Experimental WAC104 support
+### WAC104 support and additional controls
 
-WAC104 devices use a different management interface from WAX/WAC5xx devices.
-For WAC104, choose **Enter manually**, select **WAC104 (experimental, HTTP,
-read-only)** as the device family, and enter its IP address, local administrator
-credentials and HTTP port (normally **80**, replacing the form's default 443).
-The adapter uses HTTP Basic authentication; credentials are sent without
-transport encryption. Configure it only on a trusted local network. There is
-no automatic HTTPS-to-HTTP fallback for existing entries.
+Basic WAC104 monitoring has been confirmed by an owner. Select **WAC104 (HTTP)**
+in manual setup and use the HTTP port (normally **80**). Credentials use HTTP
+Basic authentication without transport encryption; use a trusted local network.
+Existing WAC104 entries keep their identity and settings after upgrading.
 
-This compatibility attempt is based on inspection of NETGEAR's public
-**WAC104 V1.0.4.21** firmware and synthetic test responses. It has **not been
-validated on a physical WAC104**. It reads the AP name, Ethernet MAC, serial
-number, installed firmware and wireless-client table. Client IP addresses are
-left empty when the firmware does not provide them. The connected-client count
-reflects that wireless table, not wired devices. Before the first successful
-client read, the count is unknown.
+Additional controls are based on inspection of **V1.0.4.21 firmware** and still
+need device-owner validation:
 
-SSID switches, reboot, traffic/utilization sensors, firmware availability and
-firmware installation are not exposed for WAC104. Other firmware versions or
-page layouts may require follow-up changes. WAC104 setup is manual; DHCP
-verification and Find access points currently remain limited to the existing
-HTTPS device families. Reconfigure and reauthentication retain the selected
-family and MAC-based identity.
+- **Reboot** uses the CGI reboot command and a fresh session SID. An uncertain
+  response is reported as an error and is not automatically resent.
+- **2.4 GHz radio** and **5 GHz radio** switches turn the entire band on or off,
+  affecting all SSIDs/clients on that band. They do not edit individual SSID
+  profiles. Changes preserve the current advanced form settings, use fresh SID
+  fields, and are verified by reading back radio state. Failed advanced-page
+  reads leave basic monitoring working and radio state unknown.
+- **Firmware availability and installation** use the AP's online check and its
+  advertised firmware offer. Installation is offered only for the version the
+  AP advertises, and success requires the same MAC returning with that version.
+  No arbitrary file upload or version selection is supported. Internet access
+  from the AP is required for its firmware checks/downloads. The existing HA
+  update entity and bell-notification preferences apply.
+- **TX/RX packet counters and byte-rate sensors** expose the statistics page's
+  actual values for LAN and both radios. Byte rates use B/s and packet counters
+  use packets. WAC104 does not expose verified cumulative byte totals or channel
+  utilization through this page; those metrics are not fabricated. Missing
+  statistics become unknown without making basic device monitoring unavailable.
+- **Discovery** recognizes `wac104*` DHCP hostnames after verifying its public
+  model endpoint. For static IPs or renamed devices, Find access points supports
+  an explicit **HTTP (WAC104)** scan with port 80 (or a configured HTTP port).
+  Probes never send credentials, follow redirects or downgrade existing HTTPS
+  entries. Manual setup remains available if the model endpoint requires login.
 
-For issue #25 testing, report the installed firmware version, whether manual
-setup completes, and whether the device information and wireless-client list
-match its web UI. Do not include passwords, Authorization headers, cookies or
-full browser captures containing credentials.
+Reboot and radio writes are blocked during firmware installation. If an upgrade
+cannot be confirmed, that guard remains until the expected version is observed;
+check the AP before reloading the integration to clear an uncertain operation.
+An integration reload stops local monitoring, not an upgrade already running
+on the AP. Firmware monitoring is bounded to 15 minutes; radio readback to two
+minutes. Changing radios temporarily disconnects clients.
+
+Client details, activity and optional cross-AP presence tracking continue to work.
+Wireless client IP addresses remain empty when the firmware omits them. Please
+report new-control results on issue #25 with firmware version and sanitized
+errors, omitting credentials, SID values and private network identifiers.
 
 
 ### Experimental WAX220 support

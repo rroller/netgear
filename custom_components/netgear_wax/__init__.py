@@ -317,7 +317,7 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
             )
 
             if self.client.supports_firmware and check_firmware and not self.client.firmware_install_in_progress:
-                async with asyncio.timeout(15):
+                async with asyncio.timeout(getattr(self.client, "firmware_check_timeout", 15)):
                     await self.client.check_for_firmware_updates()
                 self._firmware_last_checked = time.monotonic()
         except NetgearAuthenticationError:

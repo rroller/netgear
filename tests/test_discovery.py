@@ -381,3 +381,40 @@ async def test_manual_setup_uses_and_saves_selected_family(discovery_env, family
     assert result["result"].unique_id == MAC
     assert factory.call_args.args[:4] == ("admin", "secret", "192.0.2.10", port)
     wax.assert_not_called()
+
+
+async def test_wac104_dhcp_verifies_http_model_and_prefills_family(discovery_env):
+    hass, session, response = discovery_env
+    response.content.read.side_effect = [b"Model=WAC104\nFirmware=V1.0.4.21\n", b""]
+    info = discovery()
+    info.hostname = "WAC104-334455"
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "dhcp"}, data=info)
+    assert result["type"] == "form"
+    submitted = result["data_schema"]({"password": "secret"})
+    assert submitted["device_type"] == "wac104"
+    assert submitted["port"] == "80"
+    url = session.get.call_args.args[0]
+    assert url.scheme == "http"
+    assert url.path == "/currentsetting.htm"
+    assert "auth" not in session.get.call_args.kwargs
+    assert session.get.call_args.kwargs["allow_redirects"] is False
+
+
+async def test_http_scan_selection_prefills_wac104_and_custom_port(discovery_env):
+    hass, _, _ = discovery_env
+    with patch.object(NetgearFlowHandler, "_async_probe_access_point", new=AsyncMock(return_value="WAC104")) as probe:
+        result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "scan"})
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"subnet": "192.0.2.0/30", "port": 8080, "protocol": "http"})
+        flow_id = result["flow_id"]
+        await hass.async_block_till_done(wait_background_tasks=True)
+        result = await hass.config_entries.flow.async_configure(flow_id)
+        if result["type"] == "show_progress_done":
+            result = await hass.config_entries.flow.async_configure(flow_id)
+        if result["step_id"] != "scan_select":
+            result = await hass.config_entries.flow.async_configure(flow_id)
+        result = await hass.config_entries.flow.async_configure(flow_id, {"address": "192.0.2.1"})
+    submitted = result["data_schema"]({"password": "secret"})
+    assert submitted["device_type"] == "wac104"
+    assert submitted["port"] == "8080"
+    assert all(call.args[2] == "http" for call in probe.call_args_list)
