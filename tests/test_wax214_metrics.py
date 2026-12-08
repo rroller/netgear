@@ -197,7 +197,7 @@ async def test_traffic_totals_handle_wraps_and_ap_restarts():
 
 
 async def test_client_read_collects_radio_network_and_client_metrics():
-    client = make_client([response(AP_RADIOS_ONLY), response({"info": []})])
+    client = make_client([response(OVERVIEW_RADIOS), response({"info": []})])
     client._logged_in, client._stok = True, STOK
     clients = await client.async_get_wireless_clients([])
     assert len(clients) == 3

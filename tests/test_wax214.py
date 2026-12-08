@@ -265,3 +265,52 @@ async def test_malformed_associations_still_raise(associations):
     with pytest.raises(ValueError):
         client._parse_clients(data)
     assert client._client_count is None
+
+
+async def test_original_hardware_monitor_radio_does_not_break_client_refresh():
+    """Model the reported 9+1 clients alongside an inactive scanning radio."""
+    radios = []
+    for band, count in enumerate((9, 1)):
+        stations = {f"02:00:00:00:{band:02x}:{i:02x}": {"MODE": "11NG" if band == 0 else "11AXA", "rssi": -50} for i in range(count)}
+        radios.append({"device": f"wifi{band}", "opmode": "ap", "band": {"g": band == 0, "a": band == 1}, "networks": [
+            {"up": False, "ssid": "Disabled", "bssid": "00:00:00:00:00:00", "assoclist": {}},
+            {"up": True, "ssid": f"Home-{band}", "bssid": f"02:00:00:01:00:{band:02x}", "networkname": f"wifi{band}_ssid_1", "ifname": f"ath{band}", "assoclist": stations},
+        ]})
+    radios.append({"device": "wifi2", "opmode": "mon", "up": False, "band": {"g": True}, "networks": [
+        {"ifname": "scan_2", "networkname": "wifi2_scan", "up": False, "ssid": "scan_2", "assoclist": {}}
+    ]})
+    client = make_client([response({"wifinets": radios}), response({"info": []})])
+    client._logged_in, client._stok = True, STOK
+    clients = await client.async_get_wireless_clients([])
+    assert len(clients) == client._client_count == 10
+    assert sum(c.radio == "wifi0" for c in clients) == 9
+    assert sum(c.radio == "wifi1" for c in clients) == 1
+    assert client.metrics["radios"]["2.4GHz"]["clients"] == 9
+    assert client.metrics["radios"]["5GHz"]["clients"] == 1
+    assert not any(c.radio == "wifi2" for c in clients)
+
+
+@pytest.mark.parametrize("ip,expected", [("0.0.0.0", ""), ("::", ""), ("", ""), ("192.0.2.20", "192.0.2.20"), ("2001:db8::20", "2001:db8::20")])
+async def test_original_fingerprint_unspecified_ip_is_not_a_client_address(ip, expected):
+    client = make_client([response(OVERVIEW), response({"info": [f"aa:bb:cc:dd:ee:ff|{ip}|LINUX|Office Phone"]})])
+    client._logged_in, client._stok = True, STOK
+    clients = await client.async_get_wireless_clients([])
+    assert len(clients) == 1
+    assert clients[0].ip_address == expected
+    assert clients[0].hostname == "Office Phone"
+    assert clients[0].operating_system == "LINUX"
+
+
+async def test_unknown_radio_mode_still_rejects_unreliable_client_data():
+    client = make_client([response({"wifinets": [{"device": "wifi0", "opmode": "future_unknown", "networks": []}]}), response({"info": []})])
+    client._logged_in, client._stok = True, STOK
+    with pytest.raises(ValueError, match="operating mode is unsupported"):
+        await client.async_get_wireless_clients([])
+    assert client._client_count is None
+
+
+async def test_monitor_only_hardware_response_is_a_successful_empty_list():
+    client = make_client([response({"wifinets": [{"device": "wifi2", "opmode": "mon", "networks": []}]}), response({"info": []})])
+    client._logged_in, client._stok = True, STOK
+    assert await client.async_get_wireless_clients([]) == []
+    assert client._client_count == 0
