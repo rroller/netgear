@@ -305,3 +305,92 @@ async def test_metric_sensors_are_created_only_for_clients_that_support_them():
 
     assert len(await created(True)) == 18
     assert await created(False) == []
+
+
+async def test_optional_timeouts_do_not_consume_the_status_budget(monkeypatch):
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr(client_wax214, "METRICS_TIMEOUT", .04)
+    monkeypatch.setattr(client_wax214, "METRIC_REQUEST_TIMEOUT", .01)
+    client = make_client()
+    client._logged_in, client._stok = True, STOK
+    client.metrics["networks"] = {f"slot{i}": {"ifname": f"ath{i}"} for i in range(8)}
+    calls = []
+    async def request(path):
+        calls.append(path)
+        if "/realtime/" in path:
+            await asyncio.sleep(1)
+        if "status=2" in path:
+            return json.dumps({"uptime": 100})
+        return STATUS
+    client._request = AsyncMock(side_effect=request)
+    async with asyncio.timeout(.2):
+        state = await client.async_get_state()
+    assert state.mac_address == "00:11:22:33:44:55"
+    assert state.uptime_seconds == 100
+    assert client.metrics["cpu"] is None
+    assert client.metrics["traffic"] == {}
+    assert sum("/realtime/" in path for path in calls) < 9
+
+
+async def test_reboot_reset_survives_failed_reads_for_individual_interfaces():
+    client = make_client()
+    client._traffic_raw = {name: {"rx": 5000, "tx": 9000} for name in ("eth0", "ath0")}
+    client._apply_traffic(1000)
+    client._traffic_raw = {"eth0": {"rx": 50, "tx": 70}}
+    client._apply_traffic(10)
+    assert client.metrics["traffic"]["eth0"] == {"rx": 5050, "tx": 9070}
+    client._traffic_raw = {}
+    client._apply_traffic(40)
+    client._traffic_raw = {"ath0": {"rx": 100, "tx": 200}}
+    client._apply_traffic(70)
+    assert client.metrics["traffic"]["ath0"] == {"rx": 5100, "tx": 9200}
+
+
+async def test_multiple_wraps_are_counted_from_intermediate_samples():
+    import json
+    modulus = 2**32
+    # 800 Mbit/s for 120 seconds: two wraps, each safely observed in history.
+    rows = [[stamp, (100 + stamp * 100_000_000) % modulus, 1,
+             (200 + stamp * 80_000_000) % modulus, 1] for stamp in range(121)]
+    client = make_client([response(json.dumps(rows[:61])), response(json.dumps(rows[50:]))])
+    client._logged_in, client._stok = True, STOK
+    await client._read_traffic()
+    client._apply_traffic(1000)
+    assert client.metrics["traffic"]["eth0"] == {"rx": 6_000_000_100, "tx": 4_800_000_200}
+    await client._read_traffic()
+    client._apply_traffic(1060)
+    assert client.metrics["traffic"]["eth0"] == {"rx": 12_000_000_100, "tx": 9_600_000_200}
+    # Repeated history must not count any sample twice or publish stale values.
+    client._apply_traffic(1060)
+    assert client.metrics["traffic"] == {}
+
+
+async def test_unrecoverable_history_gap_is_unknown_and_does_not_invent_wraps():
+    import json
+    client = make_client([response("[[1, 1000, 1, 2000, 1]]"),
+                          response("[[100, 10, 1, 20, 1], [101, 50, 1, 70, 1]]"),
+                          response("[[101, 50, 1, 70, 1], [102, 80, 1, 90, 1]]")])
+    client._logged_in, client._stok = True, STOK
+    await client._read_traffic()
+    client._apply_traffic(1000)
+    await client._read_traffic()
+    client._apply_traffic(1100)
+    assert client.metrics["traffic"] == {}
+    await client._read_traffic()
+    client._apply_traffic(1101)
+    assert client.metrics["traffic"]["eth0"] == {"rx": 1070, "tx": 2070}
+
+
+async def test_reboot_clears_old_timestamps_even_when_first_read_fails():
+    client = make_client([response("[[1000, 5000, 1, 5000, 1]]"), response(status=500),
+                          response("[[1, 100, 1, 100, 1], [2, 200, 1, 200, 1]]")])
+    client._logged_in, client._stok = True, STOK
+    await client._read_traffic()
+    client._apply_traffic(1000)
+    await client._read_traffic()
+    client._apply_traffic(10)
+    await client._read_traffic()
+    client._apply_traffic(70)
+    assert client.metrics["traffic"]["eth0"] == {"rx": 5200, "tx": 5200}

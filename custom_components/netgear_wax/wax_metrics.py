@@ -94,6 +94,20 @@ def parse_bandwidth(rows):
     return None
 
 
+def parse_bandwidth_samples(rows):
+    """Keep timestamped counter samples so wraps between status polls are counted."""
+    samples = {}
+    if isinstance(rows, list):
+        for row in rows:
+            if not isinstance(row, list) or len(row) < 5:
+                continue
+            timestamp = _to_int(row[0])
+            counters = parse_bandwidth([row])
+            if timestamp is not None and timestamp >= 0 and counters is not None:
+                samples[timestamp] = counters
+    return sorted(samples.items())
+
+
 def advance_counter(previous, raw, reset=False):
     """Add the increase of a wrapping 32-bit counter to a running total.
 
