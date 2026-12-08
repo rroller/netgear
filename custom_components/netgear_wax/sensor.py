@@ -4,7 +4,7 @@ from typing import List
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.core import HomeAssistant
-from homeassistant.const import UnitOfTime, EntityCategory
+from homeassistant.const import PERCENTAGE, UnitOfInformation, UnitOfTime, EntityCategory
 from custom_components.netgear_wax import NetgearDataUpdateCoordinator
 
 from .const import (
@@ -28,6 +28,9 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
     if coordinator.client.supports_firmware:
         sensors.insert(0, NetgearUpdateSensor(coordinator, entry, "Update"))
 
+    if getattr(coordinator.client, "supports_metrics", False):
+        sensors.extend(_metric_sensors(coordinator, entry))
+
     stats = coordinator.get_stats()
     if stats is not None:
         for lan in ["wlan0", "wlan1", "wlan2"]:
@@ -42,6 +45,35 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
             sensors.append(NetgearInterfaceStatisticSensor(coordinator, entry, interface, metric))
 
     async_add_devices(sensors)
+
+
+def _metric_sensors(coordinator, entry) -> List[SensorEntity]:
+    """Diagnostic sensors fed by the client's cached read-only metrics."""
+    memory = lambda key: (lambda m: (m.get("memory") or {}).get(key))
+    radio = lambda band, key: (lambda m: (m.get("radios", {}).get(band) or {}).get(key))
+    sensors: List[SensorEntity] = [
+        NetgearMetricSensor(coordinator, entry, "Memory free", memory("free_kb"),
+                            unit=UnitOfInformation.KILOBYTES, device_class=SensorDeviceClass.DATA_SIZE,
+                            icon="mdi:memory", precision=0, suggested_unit=UnitOfInformation.MEGABYTES),
+        NetgearMetricSensor(coordinator, entry, "Memory used", memory("used_percent"),
+                            unit=PERCENTAGE, icon="mdi:memory", precision=1),
+        NetgearMetricSensor(coordinator, entry, "CPU load", lambda m: m.get("cpu"),
+                            unit=PERCENTAGE, icon="mdi:cpu-64-bit", precision=0),
+        NetgearClientSignalSensor(coordinator, entry, "Client signal"),
+    ]
+    for band in ("2.4GHz", "5GHz"):
+        sensors.extend([
+            NetgearMetricSensor(coordinator, entry, f"{band} channel", radio(band, "channel"),
+                                state_class=None, icon="mdi:wifi-cog"),
+            NetgearMetricSensor(coordinator, entry, f"{band} noise", radio(band, "noise"),
+                                unit="dBm", device_class=SensorDeviceClass.SIGNAL_STRENGTH,
+                                icon="mdi:waveform", precision=0),
+            NetgearMetricSensor(coordinator, entry, f"{band} tx power", radio(band, "tx_power"),
+                                unit="dBm", icon="mdi:signal-variant", precision=0),
+            NetgearMetricSensor(coordinator, entry, f"{band} clients", radio(band, "clients"),
+                                icon="mdi:devices"),
+        ])
+    return sensors
 
 
 class NetgearSensor(NetgearBaseEntity, SensorEntity):
@@ -229,6 +261,73 @@ class NetgearInterfaceStatisticSensor(NetgearSensor):
     def native_value(self):
         stats = self._coordinator._state.interface_stats.get(self._interface)
         return getattr(stats, self._metric) if stats is not None else None
+
+
+class NetgearMetricSensor(NetgearSensor):
+    """Generic diagnostic sensor reading one value from the client's cached metrics."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator, entry, sensor_type, getter, unit=None, device_class=None,
+                 state_class=SensorStateClass.MEASUREMENT, icon=None, precision=None, suggested_unit=None):
+        super().__init__(coordinator, entry, sensor_type)
+        self._getter = getter
+        self._device_class = device_class
+        self._attr_native_unit_of_measurement = unit
+        self._attr_state_class = state_class
+        if icon:
+            self._attr_icon = icon
+        if precision is not None:
+            self._attr_suggested_display_precision = precision
+        if suggested_unit:
+            self._attr_suggested_unit_of_measurement = suggested_unit
+
+    @property
+    def native_value(self):
+        metrics = getattr(self._coordinator.client, "metrics", None) or {}
+        try:
+            return self._getter(metrics)
+        except (KeyError, TypeError, AttributeError):
+            return None
+
+
+class NetgearClientSignalSensor(NetgearSensor):
+    """Average client RSSI; per-client link details are live-only attributes.
+
+    The attribute changes every poll, so it is excluded from the recorder to keep
+    the database small.
+    """
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = "dBm"
+    _attr_icon = "mdi:wifi-strength-3"
+    _unrecorded_attributes = frozenset({"clients"})
+
+    def __init__(self, coordinator, entry, sensor_type):
+        super().__init__(coordinator, entry, sensor_type)
+        self._device_class = SensorDeviceClass.SIGNAL_STRENGTH
+
+    def _clients(self):
+        metrics = getattr(self._coordinator.client, "metrics", None) or {}
+        return metrics.get("clients") or {}
+
+    @property
+    def native_value(self):
+        values = [c["rssi"] for c in self._clients().values() if c.get("rssi") is not None]
+        return round(sum(values) / len(values)) if values else None
+
+    @property
+    def extra_state_attributes(self):
+        clients = self._clients()
+        names = {c.mac_address.lower(): c.hostname for c in self._coordinator.get_wireless_clients()}
+        values = {mac: c["rssi"] for mac, c in clients.items() if c.get("rssi") is not None}
+        weakest = min(values, key=values.get) if values else None
+        return {
+            "weakest_dbm": values.get(weakest) if weakest else None,
+            "weakest_client": (names.get(weakest) or weakest) if weakest else None,
+            "clients": {mac: {**c, "hostname": names.get(mac, "")} for mac, c in clients.items()},
+        }
 
 
 class NetgearUptimeSensor(NetgearSensor):

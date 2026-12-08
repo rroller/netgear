@@ -10,6 +10,7 @@ import aiohttp
 from .client import DeviceState, NetgearAuthenticationError
 from .client_names import normalize_mac
 from .uptime import parse_uptime
+from .wax_metrics import parse_cpu, parse_memory, parse_radios_and_clients
 from .client_wax220 import NetgearWax220Client, NetgearSessionBusyError, _Identity, _SessionExpired, _js_string
 
 
@@ -26,9 +27,13 @@ class NetgearWax214Client(NetgearWax220Client):
     login_paths = ("/", "/sysauth.htm", "/cgi-bin/luci", "/cgi-bin/luci/")
     login_redirect_prefix = "/cgi-bin/luci/;stok="
 
+    # Extra read-only diagnostics (memory, CPU, per-radio and per-client link data).
+    supports_metrics = True
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._stok = ""
+        self.metrics = {"memory": None, "cpu": None, "radios": {}, "clients": {}}
 
     async def _request(self, *args, **kwargs):
         # aiohttp exceptions can embed the session-bearing URL. Do not allow
@@ -78,6 +83,7 @@ class NetgearWax214Client(NetgearWax220Client):
         firmware = _js_string(document, "firmwareVersion").strip()
         if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac) or firmware in ("", "?"):
             raise ValueError("WAX214 status is missing device identity")
+        await self._read_cpu()
         # repSpecHTML only decodes the server-escaped string; never execute JS.
         name_document = re.sub(r"\bSystemName\s*=\s*repSpecHTML\(\s*", "SystemName = ", document)
         self._state = DeviceState(
@@ -90,7 +96,18 @@ class NetgearWax214Client(NetgearWax220Client):
 
     async def _read_uptime(self, script=None):
         result = json.loads(await self._request(self._path("status/overview") + "?status=2"))
+        # status=2 also carries memory counters; keep them for the diagnostic sensors.
+        self.metrics["memory"] = parse_memory(result)
         return parse_uptime(result.get("uptime")) if isinstance(result, dict) else None
+
+    async def _read_cpu(self):
+        """Optional CPU load; a failure here must never break the status read."""
+        try:
+            rows = json.loads(await self._request(self._path("status/realtime/load_status")))
+        except (aiohttp.ClientError, ValueError, TimeoutError):
+            self.metrics["cpu"] = None
+            return
+        self.metrics["cpu"] = parse_cpu(rows)
 
     async def _read_clients(self):
         result = json.loads(await self._request(self._path("status/overview") + "?status=1"))
@@ -124,7 +141,15 @@ class NetgearWax214Client(NetgearWax220Client):
                         station["ipaddr"], station["operating_system"], station["hostname"] = metadata
                         if station["hostname"] == "Unknown client":
                             station["hostname"] = ""
-        return self._parse_clients(result)
+        clients = self._parse_clients(result)
+        try:
+            radios, link_metrics = parse_radios_and_clients(result)
+            self.metrics["radios"] = radios
+            self.metrics["clients"] = link_metrics
+        except Exception:  # Diagnostics must never break the client list.
+            self.metrics["radios"] = {}
+            self.metrics["clients"] = {}
+        return clients
 
     async def async_logout(self):
         if not self._logged_in:
