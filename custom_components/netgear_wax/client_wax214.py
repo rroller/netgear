@@ -1,5 +1,6 @@
 """Experimental read-only adapters for original WAX214 and WAX214v2."""
 
+import asyncio
 import hashlib
 import json
 import re
@@ -10,8 +11,15 @@ import aiohttp
 from .client import DeviceState, NetgearAuthenticationError
 from .client_names import normalize_mac
 from .uptime import parse_uptime
+from .wax_metrics import (
+    advance_counter, parse_bandwidth, parse_bandwidth_samples, parse_cpu, parse_memory, parse_networks,
+    parse_radios_and_clients, valid_interface,
+)
 from .client_wax220 import NetgearWax220Client, NetgearSessionBusyError, _Identity, _SessionExpired, _js_string
 
+
+METRICS_TIMEOUT = 3
+METRIC_REQUEST_TIMEOUT = 1
 
 class NetgearWax214V2Client(NetgearWax220Client):
     """WAX214v2 V1.0.2.5 uses the inspected WAX220 CGI protocol."""
@@ -26,9 +34,19 @@ class NetgearWax214Client(NetgearWax220Client):
     login_paths = ("/", "/sysauth.htm", "/cgi-bin/luci", "/cgi-bin/luci/")
     login_redirect_prefix = "/cgi-bin/luci/;stok="
 
+    # Extra read-only diagnostics (memory, CPU, traffic, per-SSID, per-radio and per-client data).
+    supports_metrics = True
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._stok = ""
+        self.metrics = {"memory": None, "cpu": None, "radios": {}, "clients": {}, "networks": {}, "traffic": {}}
+        self._traffic_raw = {}
+        self._traffic_samples = {}
+        self._traffic_timestamps = {}
+        self._traffic_reset_pending = set()
+        self._traffic_state = {}
+        self._last_uptime = None
 
     async def _request(self, *args, **kwargs):
         # aiohttp exceptions can embed the session-bearing URL. Do not allow
@@ -78,6 +96,7 @@ class NetgearWax214Client(NetgearWax220Client):
         firmware = _js_string(document, "firmwareVersion").strip()
         if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac) or firmware in ("", "?"):
             raise ValueError("WAX214 status is missing device identity")
+        await self._read_metrics()
         # repSpecHTML only decodes the server-escaped string; never execute JS.
         name_document = re.sub(r"\bSystemName\s*=\s*repSpecHTML\(\s*", "SystemName = ", document)
         self._state = DeviceState(
@@ -86,11 +105,102 @@ class NetgearWax214Client(NetgearWax220Client):
             mac_address=mac, serial_number=fields.get("Device_Serial_Number_text", "").strip(),
             firmware_version=firmware, total_number_of_devices=self._client_count, stats={},
         )
+        self._apply_traffic(self._state.uptime_seconds)
         return self._state
 
     async def _read_uptime(self, script=None):
         result = json.loads(await self._request(self._path("status/overview") + "?status=2"))
+        # status=2 also carries memory counters; keep them for the diagnostic sensors.
+        self.metrics["memory"] = parse_memory(result)
         return parse_uptime(result.get("uptime")) if isinstance(result, dict) else None
+
+    async def _read_metrics(self):
+        """Bound all optional diagnostics together, leaving time for identity/uptime."""
+        self.metrics["cpu"] = None
+        self._traffic_raw = {}
+        self._traffic_samples = {}
+        try:
+            async with asyncio.timeout(METRICS_TIMEOUT):
+                await self._read_cpu()
+                await self._read_traffic()
+        except (aiohttp.ClientError, ValueError, TypeError, OverflowError, TimeoutError):
+            pass
+
+    async def _read_cpu(self):
+        """Read the optional CPU load; a failure here must never break the status read."""
+        try:
+            async with asyncio.timeout(METRIC_REQUEST_TIMEOUT):
+                rows = json.loads(await self._request(self._path("status/realtime/load_status")))
+        except (aiohttp.ClientError, ValueError, TimeoutError):
+            self.metrics["cpu"] = None
+            return
+        self.metrics["cpu"] = parse_cpu(rows)
+
+    async def _read_traffic(self):
+        """Read optional raw byte counters for the wired port and the active SSID interfaces.
+
+        A failure on one interface must never break the status read.
+        """
+        interfaces = ["eth0", *sorted({n["ifname"] for n in self.metrics["networks"].values()} - {"eth0"})]
+        self._traffic_raw = {}
+        self._traffic_samples = {}
+        for ifname in interfaces:
+            if not valid_interface(ifname):
+                continue
+            try:
+                async with asyncio.timeout(METRIC_REQUEST_TIMEOUT):
+                    rows = json.loads(await self._request(self._path(f"status/realtime/bandwidth_status/{ifname}")))
+            except (aiohttp.ClientError, ValueError, TimeoutError):
+                continue
+            counters = parse_bandwidth(rows)
+            if counters:
+                self._traffic_raw[ifname] = counters
+                self._traffic_samples[ifname] = parse_bandwidth_samples(rows)
+
+    def _apply_traffic(self, uptime):
+        """Turn the AP's wrapping 32-bit counters into running totals.
+
+        An uptime that went backwards means the AP restarted and its counters started
+        again from zero, which would otherwise look like a wrap.
+        """
+        reset = uptime is not None and self._last_uptime is not None and uptime + 5 < self._last_uptime
+        if reset:
+            # A failed interface read must not lose knowledge of this reboot.
+            self._traffic_reset_pending.update(self._traffic_state)
+            self._traffic_timestamps.clear()
+        totals = {}
+        for ifname, counters in self._traffic_raw.items():
+            previous = self._traffic_state.get(ifname, {})
+            pending = ifname in self._traffic_reset_pending
+            samples = self._traffic_samples.get(ifname)
+            if samples is not None:
+                last = self._traffic_timestamps.get(ifname)
+                fresh = [(stamp, values) for stamp, values in samples if last is None or stamp > last]
+                if not fresh:
+                    continue
+                # A gap outside the AP's retained history cannot be unwrapped.
+                # Rebase without inventing wraps, and report this poll unknown.
+                complete = last is None or fresh[0][0] - last <= 5
+                if not complete:
+                    stamp, values = fresh.pop(0)
+                    previous = {key: (values[key], previous[key][1]) for key in ("rx", "tx")}
+                    self._traffic_timestamps[ifname] = stamp
+                for stamp, values in fresh:
+                    previous = {key: advance_counter(previous.get(key), values[key], pending) for key in ("rx", "tx")}
+                    pending = False
+                    self._traffic_timestamps[ifname] = stamp
+                state = previous
+            else:
+                complete = True
+                # Preserve callers that supply an already parsed raw reading.
+                state = {key: advance_counter(previous.get(key), counters[key], pending) for key in ("rx", "tx")}
+            self._traffic_reset_pending.discard(ifname)
+            self._traffic_state[ifname] = state
+            if complete:
+                totals[ifname] = {key: state[key][1] for key in ("rx", "tx")}
+        self.metrics["traffic"] = totals
+        if uptime is not None:
+            self._last_uptime = uptime
 
     async def _read_clients(self):
         result = json.loads(await self._request(self._path("status/overview") + "?status=1"))
@@ -124,7 +234,17 @@ class NetgearWax214Client(NetgearWax220Client):
                         station["ipaddr"], station["operating_system"], station["hostname"] = metadata
                         if station["hostname"] == "Unknown client":
                             station["hostname"] = ""
-        return self._parse_clients(result)
+        clients = self._parse_clients(result)
+        try:
+            radios, link_metrics = parse_radios_and_clients(result)
+            self.metrics["radios"] = radios
+            self.metrics["clients"] = link_metrics
+            self.metrics["networks"] = parse_networks(result)
+        except Exception:  # Diagnostics must never break the client list.
+            self.metrics["radios"] = {}
+            self.metrics["clients"] = {}
+            self.metrics["networks"] = {}
+        return clients
 
     async def async_logout(self):
         if not self._logged_in:
