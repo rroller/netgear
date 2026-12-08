@@ -266,7 +266,7 @@ class NetgearWax220Client(NetgearClient):
                 continue
             if not isinstance(radio, dict) or not isinstance(radio.get("networks"), list):
                 raise ValueError(f"{self.model_name} wireless network data is incomplete")
-            if radio.get("opmode") in ("sta", "wds_sta", "wds_bridge"):
+            if radio.get("opmode") in ("sta", "wds_sta", "wds_bridge", "mon"):
                 continue
             if radio.get("opmode") not in ("ap", "wds_ap", "sta_ap"):
                 raise ValueError(f"{self.model_name} wireless operating mode is unsupported")
@@ -288,8 +288,11 @@ class NetgearWax220Client(NetgearClient):
                     mac = normalize_mac(station.get("mac", ""))
                     if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
                         raise ValueError(f"{self.model_name} client MAC is invalid")
+                    ip_address = station.get("ipaddr") or ""
+                    if ip_address in ("0.0.0.0", "::"):
+                        ip_address = ""
                     clients[mac] = WirelessClient(
-                        mac_address=mac, ip_address=station.get("ipaddr") or "", hostname=station.get("hostname") or "",
+                        mac_address=mac, ip_address=ip_address, hostname=station.get("hostname") or "",
                         ssid=network["ssid"], radio=radio.get("device", ""), operating_system=station.get("operating_system") or "", mode=station.get("MODE") or radio.get("opmode", ""),
                     )
         self._client_count = len(clients)

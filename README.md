@@ -324,21 +324,35 @@ at the root address.
 Both adapters expose device identity, installed firmware and wireless clients.
 The original WAX214 also attempts to enrich associations with hostname, IP and
 OS information; if that optional endpoint fails, those fields remain empty.
+Unspecified client addresses such as `0.0.0.0` are left empty. Monitor-only
+scanning radios do not contribute clients or prevent a successful refresh.
 The connected-client count covers wireless associations only. The original
 login reproduces the firmware's MD5 transformation of the password plus a
 newline over HTTPS; it does not retry using plaintext authentication.
 
-Reboot, SSID changes, firmware availability/installation and traffic sensors
-remain hidden. **WAX214v2 V1.0.2.5 basic monitoring has been tested on real
-hardware by an owner**, including identity, 34 wireless clients, reload, and
-recovery after restarting the AP. The original WAX214 still needs hardware
-validation. Regression tests cover the reported WAX214v2 responses; older
-firmware can differ. WAX218 is mentioned in issue #14 but is not
-claimed as supported by these adapters.
+Reboot, SSID changes and firmware availability/installation remain hidden.
+Original WAX214 provides additional read-only memory, CPU, radio, client signal,
+LAN traffic and per-SSID diagnostic sensors. Traffic processing accounts for
+32-bit counter wraps using the retained samples; gaps outside the AP's history
+cannot be recovered and show unknown for that poll.
 
-An active browser administrator session can temporarily prevent HA from logging
-in. Setup reports this explicitly; log out of the browser UI to let HA recover.
-The integration does not automatically terminate another administrator session.
+**Both revisions have owner-reported hardware validation:**
+
+- **WAX214v2 V1.0.2.5:** identity, 34 wireless clients, clean installation,
+  reload, and recovery after restarting the AP.
+- **Original WAX214 hardware 1.0 / V2.1.1.3:** two APs, matching device identity
+  and per-band client counts, reload with stable entity IDs, coexistence with
+  browser sessions, and automatic recovery after an AP reboot. This uses the
+  monitor-radio fix above. Standalone idle-session expiry remains untested.
+
+These results are from [issue #14](https://github.com/rroller/netgear/issues/14).
+Older firmware can differ. WAX218 is not claimed as supported by these adapters.
+
+Browser session behavior differs between revisions and firmware. WAX214v2 has
+reported rejecting HA login while a browser administrator session is active;
+original WAX214 testing allowed both sessions. If setup reports a busy session,
+log out of the browser UI to let HA recover. The integration does not
+terminate another administrator session automatically.
 Read-only families hide unsupported control and firmware options. Device info
 now includes the serial number when the AP supplies it. Enter a bare hostname or
 IP address in setup, with the port in its separate field.
