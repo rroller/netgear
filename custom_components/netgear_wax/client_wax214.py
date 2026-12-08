@@ -10,7 +10,10 @@ import aiohttp
 from .client import DeviceState, NetgearAuthenticationError
 from .client_names import normalize_mac
 from .uptime import parse_uptime
-from .wax_metrics import parse_cpu, parse_memory, parse_radios_and_clients
+from .wax_metrics import (
+    advance_counter, parse_bandwidth, parse_cpu, parse_memory, parse_networks,
+    parse_radios_and_clients, valid_interface,
+)
 from .client_wax220 import NetgearWax220Client, NetgearSessionBusyError, _Identity, _SessionExpired, _js_string
 
 
@@ -27,13 +30,16 @@ class NetgearWax214Client(NetgearWax220Client):
     login_paths = ("/", "/sysauth.htm", "/cgi-bin/luci", "/cgi-bin/luci/")
     login_redirect_prefix = "/cgi-bin/luci/;stok="
 
-    # Extra read-only diagnostics (memory, CPU, per-radio and per-client link data).
+    # Extra read-only diagnostics (memory, CPU, traffic, per-SSID, per-radio and per-client data).
     supports_metrics = True
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._stok = ""
-        self.metrics = {"memory": None, "cpu": None, "radios": {}, "clients": {}}
+        self.metrics = {"memory": None, "cpu": None, "radios": {}, "clients": {}, "networks": {}, "traffic": {}}
+        self._traffic_raw = {}
+        self._traffic_state = {}
+        self._last_uptime = None
 
     async def _request(self, *args, **kwargs):
         # aiohttp exceptions can embed the session-bearing URL. Do not allow
@@ -84,6 +90,7 @@ class NetgearWax214Client(NetgearWax220Client):
         if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac) or firmware in ("", "?"):
             raise ValueError("WAX214 status is missing device identity")
         await self._read_cpu()
+        await self._read_traffic()
         # repSpecHTML only decodes the server-escaped string; never execute JS.
         name_document = re.sub(r"\bSystemName\s*=\s*repSpecHTML\(\s*", "SystemName = ", document)
         self._state = DeviceState(
@@ -92,6 +99,7 @@ class NetgearWax214Client(NetgearWax220Client):
             mac_address=mac, serial_number=fields.get("Device_Serial_Number_text", "").strip(),
             firmware_version=firmware, total_number_of_devices=self._client_count, stats={},
         )
+        self._apply_traffic(self._state.uptime_seconds)
         return self._state
 
     async def _read_uptime(self, script=None):
@@ -101,13 +109,49 @@ class NetgearWax214Client(NetgearWax220Client):
         return parse_uptime(result.get("uptime")) if isinstance(result, dict) else None
 
     async def _read_cpu(self):
-        """Optional CPU load; a failure here must never break the status read."""
+        """Read the optional CPU load; a failure here must never break the status read."""
         try:
             rows = json.loads(await self._request(self._path("status/realtime/load_status")))
         except (aiohttp.ClientError, ValueError, TimeoutError):
             self.metrics["cpu"] = None
             return
         self.metrics["cpu"] = parse_cpu(rows)
+
+    async def _read_traffic(self):
+        """Read optional raw byte counters for the wired port and the active SSID interfaces.
+
+        A failure on one interface must never break the status read.
+        """
+        interfaces = ["eth0", *sorted({n["ifname"] for n in self.metrics["networks"].values()} - {"eth0"})]
+        raw = {}
+        for ifname in interfaces:
+            if not valid_interface(ifname):
+                continue
+            try:
+                rows = json.loads(await self._request(self._path(f"status/realtime/bandwidth_status/{ifname}")))
+            except (aiohttp.ClientError, ValueError, TimeoutError):
+                continue
+            counters = parse_bandwidth(rows)
+            if counters:
+                raw[ifname] = counters
+        self._traffic_raw = raw
+
+    def _apply_traffic(self, uptime):
+        """Turn the AP's wrapping 32-bit counters into running totals.
+
+        An uptime that went backwards means the AP restarted and its counters started
+        again from zero, which would otherwise look like a wrap.
+        """
+        reset = uptime is not None and self._last_uptime is not None and uptime + 5 < self._last_uptime
+        totals = {}
+        for ifname, counters in self._traffic_raw.items():
+            previous = self._traffic_state.get(ifname, {})
+            state = {key: advance_counter(previous.get(key), counters[key], reset) for key in ("rx", "tx")}
+            self._traffic_state[ifname] = state
+            totals[ifname] = {key: state[key][1] for key in ("rx", "tx")}
+        self.metrics["traffic"] = totals
+        if uptime is not None:
+            self._last_uptime = uptime
 
     async def _read_clients(self):
         result = json.loads(await self._request(self._path("status/overview") + "?status=1"))
@@ -146,9 +190,11 @@ class NetgearWax214Client(NetgearWax220Client):
             radios, link_metrics = parse_radios_and_clients(result)
             self.metrics["radios"] = radios
             self.metrics["clients"] = link_metrics
+            self.metrics["networks"] = parse_networks(result)
         except Exception:  # Diagnostics must never break the client list.
             self.metrics["radios"] = {}
             self.metrics["clients"] = {}
+            self.metrics["networks"] = {}
         return clients
 
     async def async_logout(self):

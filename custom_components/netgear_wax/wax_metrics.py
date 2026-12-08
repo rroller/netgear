@@ -4,6 +4,8 @@ import re
 
 _AP_MODES = ("ap", "wds_ap", "sta_ap")
 _ZERO_BSSID = "00:00:00:00:00:00"
+_COUNTER_MODULUS = 2**32  # the realtime traffic counters are 32-bit and wrap
+_INTERFACE_NAME = re.compile(r"[A-Za-z0-9_.-]{1,16}")
 
 
 def _to_int(value):
@@ -60,6 +62,96 @@ def _rate_mbit(value):
     return _to_int(value)
 
 
+def parse_bytes(value):
+    """Convert strings such as '216671Kb' to bytes (the AP's 'Kb' means kilobytes)."""
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return int(value)
+    if isinstance(value, str):
+        match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([KMGkmg]?)[Bb]?\s*", value)
+        if match:
+            scale = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3}[match[2].upper()]
+            return int(float(match[1]) * scale)
+    return None
+
+
+def valid_interface(name):
+    """Interface names come from the AP and are used in a URL path: accept plain names only."""
+    return isinstance(name, str) and _INTERFACE_NAME.fullmatch(name) is not None
+
+
+def parse_bandwidth(rows):
+    """Parse realtime/bandwidth_status rows [time, rx_bytes, rx_pkts, tx_bytes, tx_pkts].
+
+    Returns {"rx": raw_rx_bytes, "tx": raw_tx_bytes} from the latest valid row, or None.
+    """
+    if not isinstance(rows, list):
+        return None
+    for row in reversed(rows):
+        if isinstance(row, list) and len(row) >= 4:
+            rx, tx = _to_int(row[1]), _to_int(row[3])
+            if rx is not None and tx is not None and rx >= 0 and tx >= 0:
+                return {"rx": rx, "tx": tx}
+    return None
+
+
+def advance_counter(previous, raw, reset=False):
+    """Add the increase of a wrapping 32-bit counter to a running total.
+
+    previous is None or (last_raw, total). reset=True means the AP restarted, so the
+    counter started again from zero and the whole raw value is new traffic.
+    Returns (raw, total).
+    """
+    if previous is None:
+        return raw, raw
+    last_raw, total = previous
+    if reset:
+        return raw, total + raw
+    return raw, total + (raw - last_raw) % _COUNTER_MODULUS
+
+
+def _bandwidth_mhz(htmode):
+    match = re.fullmatch(r"HT(\d+)", htmode) if isinstance(htmode, str) else None
+    return int(match[1]) if match else None
+
+
+def _band_label(radio):
+    band = radio.get("band") if isinstance(radio.get("band"), dict) else {}
+    if band.get("a"):
+        return "5GHz"
+    if band.get("g") or band.get("b"):
+        return "2.4GHz"
+    return None
+
+
+def parse_networks(result):
+    """Active SSID networks keyed by their slot name (for example 'wifi0_ssid_2').
+
+    Each value has the SSID, the band, the interface name and the client count.
+    """
+    networks = {}
+    wifinets = result.get("wifinets") if isinstance(result, dict) else None
+    if not isinstance(wifinets, list):
+        return networks
+    for radio in wifinets:
+        if not isinstance(radio, dict) or radio.get("opmode") not in _AP_MODES or not radio.get("device"):
+            continue
+        label = _band_label(radio)
+        if label is None:
+            continue
+        for network in radio.get("networks") or []:
+            if (not isinstance(network, dict) or str(network.get("up")).lower() != "true"
+                    or network.get("bssid") == _ZERO_BSSID or not network.get("ssid")
+                    or str(network.get("nawds")) == "1"):
+                continue
+            slot, ifname = network.get("networkname"), network.get("ifname")
+            if not isinstance(slot, str) or not slot or not valid_interface(ifname):
+                continue
+            associations = network.get("assoclist")
+            networks[slot] = {"ssid": network["ssid"], "band": label, "ifname": ifname,
+                              "clients": len(associations) if isinstance(associations, dict) else 0}
+    return networks
+
+
 def parse_radios_and_clients(result):
     """Parse overview?status=1 into per-band radio info and per-client link metrics.
 
@@ -74,15 +166,13 @@ def parse_radios_and_clients(result):
     for radio in wifinets:
         if not isinstance(radio, dict) or radio.get("opmode") not in _AP_MODES or not radio.get("device"):
             continue
-        band = radio.get("band") if isinstance(radio.get("band"), dict) else {}
-        if band.get("a"):
-            label = "5GHz"
-        elif band.get("g") or band.get("b"):
-            label = "2.4GHz"
-        else:
+        label = _band_label(radio)
+        if label is None:
             continue
         info = radios.setdefault(label, {"device": radio.get("device"), "channel": _to_int(radio.get("channel")),
-                                          "noise": None, "tx_power": None, "clients": 0})
+                                          "noise": None, "tx_power": None, "clients": 0,
+                                          "bandwidth_mhz": _bandwidth_mhz(radio.get("htmode")),
+                                          "wifi_mode": radio.get("hwmode") or None})
         for network in radio.get("networks") or []:
             if (not isinstance(network, dict) or str(network.get("up")).lower() != "true"
                     or network.get("bssid") == _ZERO_BSSID or not network.get("ssid")
@@ -108,7 +198,7 @@ def parse_radios_and_clients(result):
                     "rx_rate_mbit": _rate_mbit(station.get("RXRATE")),
                     "idle_s": _to_int(station.get("idle")),
                     "mode": station.get("MODE") or "",
-                    "rx": station.get("rx_bytes") or "",
-                    "tx": station.get("tx_bytes") or "",
+                    "rx_bytes": parse_bytes(station.get("rx_bytes")),
+                    "tx_bytes": parse_bytes(station.get("tx_bytes")),
                 }
     return radios, clients

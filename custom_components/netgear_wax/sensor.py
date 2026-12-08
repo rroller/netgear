@@ -72,7 +72,50 @@ def _metric_sensors(coordinator, entry) -> List[SensorEntity]:
                                 unit="dBm", icon="mdi:signal-variant", precision=0),
             NetgearMetricSensor(coordinator, entry, f"{band} clients", radio(band, "clients"),
                                 icon="mdi:devices"),
+            NetgearMetricSensor(coordinator, entry, f"{band} bandwidth", radio(band, "bandwidth_mhz"),
+                                unit="MHz", state_class=None, icon="mdi:arrow-expand-horizontal"),
+            NetgearMetricSensor(coordinator, entry, f"{band} wifi mode", radio(band, "wifi_mode"),
+                                state_class=None, icon="mdi:wifi-star"),
         ])
+    sensors.extend(_traffic_sensors(coordinator, entry))
+    sensors.extend(_network_sensors(coordinator, entry))
+    return sensors
+
+
+def _traffic_sensor(coordinator, entry, name, getter, direction, suffix=None):
+    """Build a running byte total sensor (the client unwraps the AP's 32-bit counters)."""
+    return NetgearMetricSensor(
+        coordinator, entry, name, getter, unit=UnitOfInformation.BYTES, device_class=SensorDeviceClass.DATA_SIZE,
+        state_class=SensorStateClass.TOTAL_INCREASING, icon="mdi:download-network" if direction == "rx" else "mdi:upload-network",
+        precision=2, suggested_unit=UnitOfInformation.GIGABYTES, unique_suffix=suffix)
+
+
+def _traffic_sensors(coordinator, entry) -> list[SensorEntity]:
+    wired = lambda direction: (lambda m: ((m.get("traffic") or {}).get("eth0") or {}).get(direction))
+    return [
+        _traffic_sensor(coordinator, entry, "LAN received", wired("rx"), "rx"),
+        _traffic_sensor(coordinator, entry, "LAN sent", wired("tx"), "tx"),
+    ]
+
+
+def _network_sensors(coordinator, entry) -> list[SensorEntity]:
+    """Per-SSID sensors for the networks that are active when the entry is set up."""
+    networks = (getattr(coordinator.client, "metrics", None) or {}).get("networks") or {}
+    field = lambda slot, key: (lambda m: ((m.get("networks") or {}).get(slot) or {}).get(key))
+
+    def traffic(slot, direction):
+        def getter(m):
+            ifname = ((m.get("networks") or {}).get(slot) or {}).get("ifname")
+            return ((m.get("traffic") or {}).get(ifname) or {}).get(direction)
+        return getter
+
+    sensors: list[SensorEntity] = []
+    for slot, network in sorted(networks.items()):
+        label = f"{network['ssid']} {network['band']}"
+        sensors.append(NetgearMetricSensor(coordinator, entry, f"{label} clients", field(slot, "clients"),
+                                           icon="mdi:devices", unique_suffix=f"{slot}_clients"))
+        sensors.append(_traffic_sensor(coordinator, entry, f"{label} received", traffic(slot, "rx"), "rx", f"{slot}_rx"))
+        sensors.append(_traffic_sensor(coordinator, entry, f"{label} sent", traffic(slot, "tx"), "tx", f"{slot}_tx"))
     return sensors
 
 
@@ -269,8 +312,12 @@ class NetgearMetricSensor(NetgearSensor):
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, coordinator, entry, sensor_type, getter, unit=None, device_class=None,
-                 state_class=SensorStateClass.MEASUREMENT, icon=None, precision=None, suggested_unit=None):
+                 state_class=SensorStateClass.MEASUREMENT, icon=None, precision=None, suggested_unit=None,
+                 unique_suffix=None):
         super().__init__(coordinator, entry, sensor_type)
+        if unique_suffix:
+            # Stable across SSID renames, unlike an ID built from the display name.
+            self._unique_id = f"{coordinator.get_mac()}_{unique_suffix}"
         self._getter = getter
         self._device_class = device_class
         self._attr_native_unit_of_measurement = unit
