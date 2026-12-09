@@ -355,7 +355,7 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_DEVICE_TYPE, default=(user_input or {}).get(CONF_DEVICE_TYPE, self._discovered_family)):
-                        vol.In({"wax": "WAX / WAC5xx / WBE", "wac104": "WAC104 (HTTP)", "wax220": "WAX220 (experimental, HTTPS, read-only)", "wax214": "WAX214 original (experimental, HTTPS, read-only)", "wax214v2": "WAX214v2 (experimental, HTTPS, read-only)"}),
+                        vol.In({"wax": "WAX / WAC5xx / WBE", "wac104": "WAC104 (HTTP)", "wax220": "WAX220 (experimental, HTTPS, read-only)", "wax214": "WAX214 original (experimental, HTTPS)", "wax214v2": "WAX214v2 (experimental, HTTPS, read-only)"}),
                     vol.Required(CONF_USERNAME, default="admin"): str,
                     vol.Required(CONF_PASSWORD): str,
                     vol.Required(CONF_ADDRESS, default=(user_input or {}).get(CONF_ADDRESS, self._discovered_address or "")): str,

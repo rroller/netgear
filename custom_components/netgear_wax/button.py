@@ -31,6 +31,11 @@ class NetgearRebootButton(NetgearBaseEntity, ButtonEntity):
     def unique_id(self):
         return f"{self._coordinator.get_mac()}_reboot"
 
+    @property
+    def entity_registry_enabled_default(self):
+        """Start disabled where the client asks for it, since a restart disconnects every client."""
+        return getattr(self._coordinator.client, "reboot_enabled_by_default", True)
+
     async def async_press(self):
         """Send a single command, serialized with AP refreshes."""
         if self._pressing:

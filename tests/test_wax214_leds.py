@@ -21,7 +21,7 @@ REDIRECT = {"Location": f"{DIAGNOSTICS}?tab=led"}
 
 
 def led_page(**off):
-    """A diagnostics page; LEDs named in ``off`` are 1 (off), the rest 0 (on)."""
+    """Build a diagnostics page; LEDs named in ``off`` are 1 (off), the rest 0 (on)."""
     values = {name: ("1" if name in off else "0") for name in (*LED_NAMES, "mesh", "wlan5_2")}
     body = ",".join(f'{name}:"{value}"' for name, value in values.items())
     return f"<html><script>var led = {{{body}}};</script></html>"
