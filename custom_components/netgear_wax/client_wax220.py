@@ -91,7 +91,7 @@ class NetgearWax220Client(NetgearClient):
         self._client_count = None
         self._last_response_headers = {}
 
-    async def _request(self, path, data=None, login=False):
+    async def _request(self, path, data=None, login=False, allowed_redirect=None):
         url = self._base_url.join(URL(unescape(path)))
         if url.origin() != self._base_url.origin() or url.user is not None:
             raise ValueError(f"{self.model_name} request points outside the selected device")
@@ -122,6 +122,8 @@ class NetgearWax220Client(NetgearClient):
                     return ""
                 if location.origin() == self._base_url.origin() and location.path in self.login_paths:
                     raise _SessionExpired
+                if allowed_redirect and location.origin() == self._base_url.origin() and location.path == allowed_redirect:
+                    return ""
                 raise ValueError("Unexpected WAX220 redirect")
             response.raise_for_status()
             if response.status != 200:

@@ -216,3 +216,35 @@ def parse_radios_and_clients(result):
                     "tx_bytes": parse_bytes(station.get("tx_bytes")),
                 }
     return radios, clients
+
+
+LED_NAMES = ("power", "lan_1", "wlan24", "wlan5")
+_LED_OBJECT = re.compile(r"\bvar\s+led\s*=\s*\{([^{}]*)\}")
+_LED_PAIR = re.compile(r"""([A-Za-z_][A-Za-z0-9_]*)\s*:\s*["']([01])["']""")
+
+
+def parse_leds(document):
+    """Parse the page's ``var led = {...}`` into ``{name: is_on}`` for the known LEDs.
+
+    The AP uses 0 for on and 1 for off. Returns None when the object is missing
+    or lacks one of the LEDs, so a changed page is never mistaken for a state.
+    """
+    match = _LED_OBJECT.search(document) if isinstance(document, str) else None
+    if not match:
+        return None
+    pairs = dict(_LED_PAIR.findall(match[1]))
+    if any(name not in pairs for name in LED_NAMES):
+        return None
+    return {name: pairs[name] == "0" for name in LED_NAMES}
+
+
+def led_form(leds, name, on):
+    """Build the diag_led form fields: every LED keeps its state except ``name``.
+
+    ``led_other`` is the page's master switch for the other LEDs; it is always
+    sent as 0 so it never changes anything beyond the single requested LED.
+    """
+    state = {**leds, name: bool(on)}
+    value = lambda led: "0" if state[led] else "1"
+    return {"led_power": value("power"), "led_other": "0", "led_lan_1": value("lan_1"),
+            "led_wlan24": value("wlan24"), "led_wlan5": value("wlan5")}

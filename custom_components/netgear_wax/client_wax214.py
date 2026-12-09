@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import re
+import time
 from html import unescape
 
 import aiohttp
@@ -12,7 +13,7 @@ from .client import DeviceState, NetgearAuthenticationError
 from .client_names import normalize_mac
 from .uptime import parse_uptime
 from .wax_metrics import (
-    advance_counter, parse_bandwidth, parse_bandwidth_samples, parse_cpu, parse_memory, parse_networks,
+    LED_NAMES, advance_counter, led_form, parse_leds, parse_bandwidth, parse_bandwidth_samples, parse_cpu, parse_memory, parse_networks,
     parse_radios_and_clients, valid_interface,
 )
 from .client_wax220 import NetgearWax220Client, NetgearSessionBusyError, _Identity, _SessionExpired, _js_string
@@ -20,6 +21,8 @@ from .client_wax220 import NetgearWax220Client, NetgearSessionBusyError, _Identi
 
 METRICS_TIMEOUT = 3
 METRIC_REQUEST_TIMEOUT = 1
+LED_REFRESH_INTERVAL = 300
+LED_REQUEST_TIMEOUT = 3
 
 class NetgearWax214V2Client(NetgearWax220Client):
     """WAX214v2 V1.0.2.5 uses the inspected WAX220 CGI protocol."""
@@ -36,6 +39,8 @@ class NetgearWax214Client(NetgearWax220Client):
 
     # Extra read-only diagnostics (memory, CPU, traffic, per-SSID, per-radio and per-client data).
     supports_metrics = True
+    # The four status LEDs can be switched; the AP applies a change immediately.
+    supports_led_control = True
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -47,6 +52,9 @@ class NetgearWax214Client(NetgearWax220Client):
         self._traffic_reset_pending = set()
         self._traffic_state = {}
         self._last_uptime = None
+        self.leds = {}
+        self._leds_read_at = None
+        self._led_trackers = 0
 
     async def _request(self, *args, **kwargs):
         # aiohttp exceptions can embed the session-bearing URL. Do not allow
@@ -97,6 +105,8 @@ class NetgearWax214Client(NetgearWax220Client):
         if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac) or firmware in ("", "?"):
             raise ValueError("WAX214 status is missing device identity")
         await self._read_metrics()
+        if self._led_trackers:
+            await self._read_leds()
         # repSpecHTML only decodes the server-escaped string; never execute JS.
         name_document = re.sub(r"\bSystemName\s*=\s*repSpecHTML\(\s*", "SystemName = ", document)
         self._state = DeviceState(
@@ -125,6 +135,49 @@ class NetgearWax214Client(NetgearWax220Client):
                 await self._read_traffic()
         except (aiohttp.ClientError, ValueError, TypeError, OverflowError, TimeoutError):
             pass
+
+    def track_leds(self):
+        """Start reading the LED states (an LED switch is enabled)."""
+        self._led_trackers += 1
+
+    def untrack_leds(self):
+        """Stop reading the LED states when the last LED switch goes away."""
+        self._led_trackers = max(0, self._led_trackers - 1)
+
+    async def _read_leds(self):
+        """Read the optional LED states every few minutes; the page is large."""
+        now = time.monotonic()
+        if self._leds_read_at is not None and now - self._leds_read_at < LED_REFRESH_INTERVAL:
+            return
+        try:
+            async with asyncio.timeout(LED_REQUEST_TIMEOUT):
+                leds = parse_leds(await self._request(self._path("network/diagnostics")))
+        except (aiohttp.ClientError, ValueError, TimeoutError):
+            return
+        if leds is not None:
+            self.leds = leds
+            self._leds_read_at = now
+
+    async def async_set_led(self, name, on):
+        """Switch one status LED. Raises unless the AP confirms the change."""
+        if name not in LED_NAMES:
+            raise ValueError("Unknown WAX214 LED")
+        await self._authenticated_read(lambda: self._write_led(name, bool(on)))
+
+    async def _write_led(self, name, on):
+        page = self._path("network/diagnostics")
+        # Start from the AP's own current state so the other LEDs are never overwritten.
+        leds = parse_leds(await self._request(page))
+        if leds is None:
+            raise ValueError("WAX214 LED state could not be read")
+        # The page's Apply button first asks the AP to accept the next form post.
+        await self._request(self._path("system/ajax_setCsrf"))
+        await self._request(self._path("network/diag_led"), data=led_form(leds, name, on), allowed_redirect=page)
+        confirmed = parse_leds(await self._request(page))
+        if confirmed is None or confirmed[name] != on:
+            raise ValueError("WAX214 did not confirm the LED change")
+        self.leds = confirmed
+        self._leds_read_at = time.monotonic()
 
     async def _read_cpu(self):
         """Read the optional CPU load; a failure here must never break the status read."""
