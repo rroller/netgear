@@ -182,7 +182,8 @@ async def test_read_only_options_hide_unsupported_controls(tmp_path, family):
     flow.handler = entry.entry_id
     result = await flow.async_step_init()
     fields = result["data_schema"]({})
-    assert not {"binary_sensor", "button", "switch", "update", "firmware_notifications", "firmware_interval"} & fields.keys()
+    assert not {"binary_sensor", "button", "update", "firmware_notifications", "firmware_interval"} & fields.keys()
+    assert ("switch" in fields) is (family == "wax214")
     assert {"sensor", "device_tracker", "clients_interval", "status_interval"} <= fields.keys()
     saved = await flow.async_step_user({**fields, "status_interval": 600, "clients_interval": 600})
     assert saved["type"] == "create_entry"
@@ -204,3 +205,34 @@ async def test_failed_v2_setup_logs_out_the_real_adapter_session():
     assert client._session.get.call_args.args[0].path == "/LGO_logout.htm"
     assert not client._logged_in
     assert client._cookies == {}
+
+
+@pytest.mark.parametrize("saved_switch", [False, True])
+async def test_led_capable_entry_can_reenable_switch_platform(tmp_path, saved_switch):
+    from homeassistant.core import HomeAssistant
+    from custom_components.netgear_wax.switch import async_setup_entry
+    from custom_components.netgear_wax.client_wax214 import NetgearWax214Client
+    from custom_components.netgear_wax.const import DOMAIN
+    entry = SimpleNamespace(entry_id="led-ap", options={"switch": saved_switch, "sensor": False},
+                            data={"username": "admin", "device_type": "wax214"})
+    flow = NetgearFlowHandler.async_get_options_flow(entry)
+    flow.hass = HomeAssistant(str(tmp_path))
+    flow.hass.config_entries = SimpleNamespace(async_get_known_entry=Mock(return_value=entry))
+    flow.handler = entry.entry_id
+    result = await flow.async_step_init()
+    assert result["data_schema"]({})["switch"] is saved_switch
+    saved = await flow.async_step_user({"switch": True})
+    assert saved["type"] == "create_entry"
+    assert saved["data"] == {"switch": True, "sensor": False}
+    assert entry.options["switch"] is saved_switch
+    # With the newly enabled platform the actual setup creates only LED switches.
+    client = Mock(spec=NetgearWax214Client)
+    client.supports_ssid_control = False
+    client.supports_led_control = True
+    coordinator = SimpleNamespace(client=client, get_mac=lambda: "00:11:22:33:44:55", get_device_name=lambda: "Office")
+    flow.hass.data[DOMAIN] = {entry.entry_id: coordinator}
+    add = Mock()
+    await async_setup_entry(flow.hass, entry, add)
+    entities = add.call_args.args[0]
+    assert len(entities) == 4
+    assert all(not entity.entity_registry_enabled_default for entity in entities)

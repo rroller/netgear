@@ -434,9 +434,11 @@ class NetgearOptionsFlowHandler(config_entries.OptionsFlow):
                         "wax214": NetgearWax214Client, "wax214v2": NetgearWax214V2Client}.get(
                             self.config_entry.data.get(CONF_DEVICE_TYPE, "wax"), NetgearWaxClient)
         unsupported = {BINARY_SENSOR}
-        for platform, capability in ((BUTTON, "supports_reboot"), (SWITCH, "supports_ssid_control"), (UPDATE, "supports_firmware")):
+        for platform, capability in ((BUTTON, "supports_reboot"), (UPDATE, "supports_firmware")):
             if not getattr(client_class, capability):
                 unsupported.add(platform)
+        if not (client_class.supports_ssid_control or getattr(client_class, "supports_led_control", False)):
+            unsupported.add(SWITCH)
         intervals = {
             CONF_STATUS_INTERVAL: (DEFAULT_STATUS_INTERVAL, 10, 3600),
             CONF_CLIENTS_INTERVAL: (DEFAULT_CLIENTS_INTERVAL, 30, 86400),
