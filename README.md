@@ -344,7 +344,11 @@ while enabled, change one LED at a time (the AP applies it immediately) and
 fail unless a read-back confirms the change. The **Reboot** button restarts
 the AP and disconnects every client for about two minutes. The AP's restart
 page also holds a factory-reset button; the integration only ever sends the
-reboot field.
+reboot field. Authentication can be renewed before submission, but the reboot
+command is never retried automatically. Success requires the AP's reboot
+countdown acknowledgement; a lost or unrecognized reply is reported as
+uncertain, so check the AP before trying again. The button does not wait for
+the AP to finish restarting.
 
 Not exposed on the original WAX214: SSID on/off and blocking a client. Its
 Wireless form is built by the page's scripts (most field names are absent from

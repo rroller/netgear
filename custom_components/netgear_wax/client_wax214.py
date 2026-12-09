@@ -185,12 +185,26 @@ class NetgearWax214Client(NetgearWax220Client):
         self._leds_read_at = time.monotonic()
 
     async def async_reboot(self):
-        """Ask the AP to restart; it answers the request and goes down shortly afterwards."""
-        await self._authenticated_read(self._request_reboot)
+        """Authenticate before submitting once, then require the reboot countdown page."""
+        await self._authenticated_read(lambda: self._request(self._path("system/ajax_setCsrf")))
+        try:
+            try:
+                result = await self._request_reboot()
+            except _SessionExpired:
+                # The command may already have been accepted. Never replay it.
+                raise ValueError("WAX214 reboot session expired; check the AP before retrying") from None
+            if (not re.search(r"\bid\s*=\s*['\"]countdownString['\"]", result)
+                    or not re.search(r"\bsetInterval\s*\(", result)):
+                raise ValueError("WAX214 reboot was not acknowledged; check the AP before retrying")
+        finally:
+            # A lost response can still mean a reboot is in progress.
+            self._logged_in = False
+            self._stok = ""
+            self._cookies.clear()
+            self._leds_read_at = None
 
     async def _request_reboot(self):
-        await self._request(self._path("system/ajax_setCsrf"))
-        await self._request(self._path("system/flashops"), data=dict(REBOOT_FIELDS))
+        return await self._request(self._path("system/flashops"), data=dict(REBOOT_FIELDS))
 
     async def _read_cpu(self):
         """Read the optional CPU load; a failure here must never break the status read."""
