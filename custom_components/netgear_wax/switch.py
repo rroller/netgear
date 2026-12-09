@@ -5,31 +5,91 @@ import aiohttp
 from homeassistant.exceptions import HomeAssistantError
 from typing import List
 
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.components.switch import SwitchEntity
 from custom_components.netgear_wax import NetgearDataUpdateCoordinator, Ssid
 
 from .const import DOMAIN, CONNECTIVITY_DEVICE_CLASS, WIFI_ICON
 from .entity import NetgearBaseEntity
+from .wax_metrics import LED_NAMES
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 
 
+LED_LABELS = {"power": "Power", "lan_1": "LAN", "wlan24": "2.4GHz WLAN", "wlan5": "5GHz WLAN"}
+
+
 async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
     """Setup switch platform."""
-    if not hass.data[DOMAIN][entry.entry_id].client.supports_ssid_control:
-        return
     coordinator: NetgearDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
 
-    added = set()
-    switches: List[NetgearSsidBinarySwitch] = []
-    for ssid in coordinator.get_ssids():
-        if ssid.ssid is not None and ssid.ssid not in added:
-            added.add(ssid.ssid)
-            switches.append(NetgearSsidBinarySwitch(coordinator, entry, ssid))
+    switches: List[SwitchEntity] = []
+    if coordinator.client.supports_ssid_control:
+        added = set()
+        for ssid in coordinator.get_ssids():
+            if ssid.ssid is not None and ssid.ssid not in added:
+                added.add(ssid.ssid)
+                switches.append(NetgearSsidBinarySwitch(coordinator, entry, ssid))
+
+    if getattr(coordinator.client, "supports_led_control", False):
+        switches.extend(NetgearLedSwitch(coordinator, entry, led) for led in LED_NAMES)
 
     if switches:
         async_add_devices(switches)
+
+
+class NetgearLedSwitch(NetgearBaseEntity, SwitchEntity):
+    """One status LED of the access point; on means the LED is lit.
+
+    Disabled by default: the LED states are only read from the AP once a switch is enabled.
+    """
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_entity_registry_enabled_default = False
+    _attr_icon = "mdi:led-on"
+
+    def __init__(self, coordinator: NetgearDataUpdateCoordinator, config_entry, led: str):
+        """Create the switch for one named LED of this access point."""
+        NetgearBaseEntity.__init__(self, coordinator, config_entry)
+        SwitchEntity.__init__(self)
+        self._led = led
+        self._attr_name = f"{coordinator.get_device_name()} {LED_LABELS[led]} LED"
+
+    @property
+    def unique_id(self):
+        """Return a unique ID for this LED of this access point."""
+        return f"{self._coordinator.get_mac()}_led_{self._led}"
+
+    @property
+    def is_on(self):
+        """Return whether the LED is lit, or None until the AP has been read."""
+        return (getattr(self._coordinator.client, "leds", None) or {}).get(self._led)
+
+    async def async_added_to_hass(self) -> None:
+        """Start reading the LED states while this switch is enabled."""
+        await super().async_added_to_hass()
+        client = self._coordinator.client
+        client.track_leds()
+        self.async_on_remove(client.untrack_leds)
+        await self._coordinator.async_request_refresh()
+
+    async def async_turn_on(self, **kwargs):  # pylint: disable=unused-argument
+        """Light the LED."""
+        await self._set(True)
+
+    async def async_turn_off(self, **kwargs):  # pylint: disable=unused-argument
+        """Turn the LED off."""
+        await self._set(False)
+
+    async def _set(self, on: bool):
+        """Change the LED, serialized with refreshes; the client confirms it from the AP."""
+        try:
+            async with self._coordinator._update_lock:
+                await self._coordinator.client.async_set_led(self._led, on)
+        except (aiohttp.ClientError, ValueError, TimeoutError) as error:
+            raise HomeAssistantError("LED change could not be confirmed; check the access point before retrying") from error
+        self.async_write_ha_state()
 
 
 class NetgearSsidBinarySwitch(NetgearBaseEntity, SwitchEntity):

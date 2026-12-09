@@ -197,12 +197,20 @@ async def test_unsupported_controls_are_hidden_for_both_revisions():
     from custom_components.netgear_wax.button import async_setup_entry as buttons
     from custom_components.netgear_wax.update import async_setup_entry as updates
     from custom_components.netgear_wax.switch import async_setup_entry as switches
+    from custom_components.netgear_wax.wax_metrics import LED_NAMES
     for cls in (NetgearWax214Client, NetgearWax214V2Client):
-        hass = SimpleNamespace(data={DOMAIN: {"entry": SimpleNamespace(client=make_client(cls=cls))}})
+        coordinator = SimpleNamespace(client=make_client(cls=cls), get_device_name=lambda: "AP", get_mac=lambda: "00:11:22:33:44:55")
+        hass = SimpleNamespace(data={DOMAIN: {"entry": coordinator}})
         for setup in (buttons, updates, switches):
             add = Mock()
             await setup(hass, SimpleNamespace(entry_id="entry"), add)
-            add.assert_not_called()
+            if setup is switches and cls is NetgearWax214Client:
+                # Only the verified LED switches, disabled by default; no SSID, reboot or firmware controls.
+                [entities] = add.call_args.args
+                assert [entity.unique_id for entity in entities] == [f"00:11:22:33:44:55_led_{led}" for led in LED_NAMES]
+                assert not any(entity.entity_registry_enabled_default for entity in entities)
+            else:
+                add.assert_not_called()
 
 
 async def test_v2_hardware_empty_model_and_array_associations():
