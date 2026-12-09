@@ -311,7 +311,7 @@ matching **Device family** during manual setup:
 
 | Device | Selection | Inspected firmware | Protocol |
 | --- | --- | --- | --- |
-| Original WAX214 | WAX214 original (experimental, HTTPS, read-only) | V2.1.1.3 | LuCI login at `/cgi-bin/luci`, `sysauth` cookie and `stok` URL token |
+| Original WAX214 | WAX214 original (experimental, HTTPS) | V2.1.1.3 | LuCI login at `/cgi-bin/luci`, `sysauth` cookie and `stok` URL token |
 | WAX214v2 | WAX214v2 (experimental, HTTPS, read-only) | V1.0.2.5 | Token-based CGI login, matching the inspected WAX220 protocol |
 
 Use the local administrator credentials and HTTPS port (normally **443**).
@@ -330,11 +330,32 @@ The connected-client count covers wireless associations only. The original
 login reproduces the firmware's MD5 transformation of the password plus a
 newline over HTTPS; it does not retry using plaintext authentication.
 
-Reboot, SSID changes and firmware availability/installation remain hidden.
-Original WAX214 provides additional read-only memory, CPU, radio, client signal,
-LAN traffic and per-SSID diagnostic sensors. Traffic processing accounts for
+SSID changes and firmware availability/installation remain hidden for both
+revisions, and WAX214v2 stays read-only. Original WAX214 provides additional
+read-only memory, CPU, radio, client signal, LAN traffic and per-SSID
+diagnostic sensors. Traffic processing accounts for
 32-bit counter wraps using the retained samples; gaps outside the AP's history
 cannot be recovered and show unknown for that poll.
+
+The original WAX214 also has two optional controls, both **disabled by
+default**; enable the entities you want. The **status LED switches** (power,
+LAN, 2.4 GHz WLAN, 5 GHz WLAN) read the AP's state at most every few minutes
+while enabled, change one LED at a time (the AP applies it immediately) and
+fail unless a read-back confirms the change. The **Reboot** button restarts
+the AP and disconnects every client for about two minutes. The AP's restart
+page also holds a factory-reset button; the integration only ever sends the
+reboot field. Authentication can be renewed before submission, but the reboot
+command is never retried automatically. Success requires the AP's reboot
+countdown acknowledgement; a lost or unrecognized reply is reported as
+uncertain, so check the AP before trying again. The button does not wait for
+the AP to finish restarting.
+
+Not exposed on the original WAX214: SSID on/off and blocking a client. Its
+Wireless form is built by the page's scripts (most field names are absent from
+the delivered page) and a form post treats a missing checkbox as unchecked, so
+a partial post could switch other networks off. The page's "Kick" adds the
+client's MAC address to that SSID's deny list and enables deny mode, a
+persistent block that only takes effect through Save & Apply.
 
 **Both revisions have owner-reported hardware validation:**
 

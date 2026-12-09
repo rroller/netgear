@@ -205,10 +205,15 @@ async def test_unsupported_controls_are_hidden_for_both_revisions():
             add = Mock()
             await setup(hass, SimpleNamespace(entry_id="entry"), add)
             if setup is switches and cls is NetgearWax214Client:
-                # Only the verified LED switches, disabled by default; no SSID, reboot or firmware controls.
+                # Only the verified LED switches, disabled by default; no SSID or firmware controls.
                 [entities] = add.call_args.args
                 assert [entity.unique_id for entity in entities] == [f"00:11:22:33:44:55_led_{led}" for led in LED_NAMES]
                 assert not any(entity.entity_registry_enabled_default for entity in entities)
+            elif setup is buttons and cls is NetgearWax214Client:
+                # Only the restart button, disabled by default; the page's factory-reset button is never exposed.
+                [entities] = add.call_args.args
+                assert [entity.unique_id for entity in entities] == ["00:11:22:33:44:55_reboot"]
+                assert not entities[0].entity_registry_enabled_default
             else:
                 add.assert_not_called()
 

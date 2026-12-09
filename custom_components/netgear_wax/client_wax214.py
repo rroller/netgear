@@ -23,6 +23,8 @@ METRICS_TIMEOUT = 3
 METRIC_REQUEST_TIMEOUT = 1
 LED_REFRESH_INTERVAL = 300
 LED_REQUEST_TIMEOUT = 3
+# The restart form also holds a factory-reset button, so ONLY this one field is ever sent.
+REBOOT_FIELDS = {"reboot": "Reboot the device"}
 
 class NetgearWax214V2Client(NetgearWax220Client):
     """WAX214v2 V1.0.2.5 uses the inspected WAX220 CGI protocol."""
@@ -41,6 +43,9 @@ class NetgearWax214Client(NetgearWax220Client):
     supports_metrics = True
     # The four status LEDs can be switched; the AP applies a change immediately.
     supports_led_control = True
+    # A restart can be requested (it disconnects every client), so the button starts disabled.
+    supports_reboot = True
+    reboot_enabled_by_default = False
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -178,6 +183,28 @@ class NetgearWax214Client(NetgearWax220Client):
             raise ValueError("WAX214 did not confirm the LED change")
         self.leds = confirmed
         self._leds_read_at = time.monotonic()
+
+    async def async_reboot(self):
+        """Authenticate before submitting once, then require the reboot countdown page."""
+        await self._authenticated_read(lambda: self._request(self._path("system/ajax_setCsrf")))
+        try:
+            try:
+                result = await self._request_reboot()
+            except _SessionExpired:
+                # The command may already have been accepted. Never replay it.
+                raise ValueError("WAX214 reboot session expired; check the AP before retrying") from None
+            if (not re.search(r"\bid\s*=\s*['\"]countdownString['\"]", result)
+                    or not re.search(r"\bsetInterval\s*\(", result)):
+                raise ValueError("WAX214 reboot was not acknowledged; check the AP before retrying")
+        finally:
+            # A lost response can still mean a reboot is in progress.
+            self._logged_in = False
+            self._stok = ""
+            self._cookies.clear()
+            self._leds_read_at = None
+
+    async def _request_reboot(self):
+        return await self._request(self._path("system/flashops"), data=dict(REBOOT_FIELDS))
 
     async def _read_cpu(self):
         """Read the optional CPU load; a failure here must never break the status read."""
