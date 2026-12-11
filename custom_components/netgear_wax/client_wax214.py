@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import time
 from html import unescape
@@ -16,8 +17,12 @@ from .wax_metrics import (
     LED_NAMES, advance_counter, led_form, parse_leds, parse_bandwidth, parse_bandwidth_samples, parse_cpu, parse_memory, parse_networks,
     parse_radios_and_clients, valid_interface,
 )
+from .wax_pending import expected_hidden, expected_names, expected_runtime, expected_scale, parse_changes
+from .wax_ssid import BANDS, RADIOS, flag_form, hidden_delta_ok, hide_form, parse_hidden, parse_power_scale, parse_security_mode, parse_ssid_config, password_delta_ok, password_form, rename_delta_ok, rename_form, scale_delta_ok, scale_form, staged_delta_ok
 from .client_wax220 import NetgearWax220Client, NetgearSessionBusyError, _Identity, _SessionExpired, _js_string
 
+
+_LOGGER = logging.getLogger(__package__)
 
 METRICS_TIMEOUT = 3
 METRIC_REQUEST_TIMEOUT = 1
@@ -25,6 +30,20 @@ LED_REFRESH_INTERVAL = 300
 LED_REQUEST_TIMEOUT = 3
 # The restart form also holds a factory-reset button, so ONLY this one field is ever sent.
 REBOOT_FIELDS = {"reboot": "Reboot the device"}
+# Applying: "saveapply" only commits the configuration. The page it returns then asks the AP to restart
+# services (servicectl) and polls until it says "finish". Which services depends on what changed
+# (for example only "wireless" for a name or password), so the request is read from the reply. Only these
+# service names are ever sent; if the reply names none, the DHCP and Wireless restart that every earlier
+# apply used is sent, so that committed changes are never left inactive.
+RESTART_PATTERN = re.compile(r"servicectl/restart/([A-Za-z0-9_,]+)")
+RESTART_SERVICES = frozenset({"dhcp", "wireless", "network"})
+RESTART_DEFAULT = "dhcp,wireless"
+APPLY_POLL_INTERVAL = 1
+APPLY_FINISH_TIMEOUT = 180
+APPLY_CONFIRM_INTERVAL = 2
+APPLY_CONFIRM_TIMEOUT = 120
+SSID_REQUEST_TIMEOUT = 6  # a read that checks the result of an apply
+
 
 class NetgearWax214V2Client(NetgearWax220Client):
     """WAX214v2 V1.0.2.5 uses the inspected WAX220 CGI protocol."""
@@ -46,6 +65,8 @@ class NetgearWax214Client(NetgearWax220Client):
     # A restart can be requested (it disconnects every client), so the button starts disabled.
     supports_reboot = True
     reboot_enabled_by_default = False
+    # One SSID profile and the radios' transmit power can be changed in a single apply (async_change_wifi).
+    supports_wifi_changes = True
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -60,6 +81,13 @@ class NetgearWax214Client(NetgearWax220Client):
         self.leds = {}
         self._leds_read_at = None
         self._led_trackers = 0
+        # The configured SSID profiles (staged values included), and what this integration staged itself.
+        self.ssid_config = None
+        self._our_changes = set()
+        # Changes that were saved (committed) but whose Wi-Fi restart did not complete: None, or
+        # {"services": "dhcp,wireless", "expected": {slot: live}}. Cleared only when the restart has
+        # finished and the running state has followed. Kept in memory only: a restart of Home Assistant forgets it.
+        self.inactive_commit = None
 
     async def _request(self, *args, **kwargs):
         # aiohttp exceptions can embed the session-bearing URL. Do not allow
@@ -183,6 +211,342 @@ class NetgearWax214Client(NetgearWax220Client):
             raise ValueError("WAX214 did not confirm the LED change")
         self.leds = confirmed
         self._leds_read_at = time.monotonic()
+
+    async def _read_ssid_config(self):
+        slots = parse_ssid_config(await self._request(self._path("network/wireless_device")))
+        if slots is None:
+            raise ValueError("WAX214 SSID configuration could not be read")
+        self.ssid_config = slots
+        return slots
+
+    def _scale_path(self, device):
+        if device not in RADIOS:
+            raise ValueError("Unknown radio")
+        return self._path(f"network/wifi_device?device={device}")
+
+    async def _read_scale(self, device):
+        return parse_power_scale(await self._request(self._scale_path(device)), device)
+
+    async def _stage_power_scale(self, device, scale):
+        form = scale_form(await self._read_ssid_config(), device, scale)  # validates the radio and the value
+        await self._stage_setting(form, self._read_scale, device, scale,
+                                  lambda before, after: scale_delta_ok(before, after, device, scale),
+                                  "WAX214 transmit power scale could not be read")
+
+    def _dialog_path(self, number):
+        return self._path(f"network/wifi_Encryption_Combined?netId=wifi0.network{number}")
+
+    async def _read_hidden(self, number):
+        return parse_hidden(await self._request(self._dialog_path(number)), number)
+
+    async def _stage_ssid_hidden(self, number, hidden):
+        form = hide_form(await self._read_ssid_config(), number, hidden)  # validates the profile
+        await self._stage_setting(form, self._read_hidden, number, hidden,
+                                  lambda before, after: hidden_delta_ok(before, after, number, hidden),
+                                  "WAX214 hidden state could not be read")
+
+    async def _stage_setting(self, form, read_current, key, wanted, accepted, unreadable):
+        """Stage one setting unless the configuration (staged values included) already says so."""
+        current = await read_current(key)
+        if current is None:
+            raise ValueError(unreadable)
+        if current != wanted:
+            await self._stage(form, accepted)
+
+    async def _stage_ssid_password(self, number, password):
+        slots = await self._read_ssid_config()
+        mode = parse_security_mode(await self._request(self._dialog_path(number)), number)
+        form = password_form(slots, number, mode, password)  # refuses other modes, validates the password
+        await self._stage(form, lambda before, after: password_delta_ok(before, after, number))
+
+    async def _stage_ssid(self, number, band, enabled):
+        slots = await self._read_ssid_config()
+        if number not in slots or band not in BANDS:
+            raise ValueError("Unknown WAX214 SSID profile or band")
+        if slots[number].bands[band] == enabled:
+            return  # the configuration (staged values included) already says so
+        await self._stage(flag_form(slots, number, band, enabled),
+                          lambda before, after: staged_delta_ok(before, after, number, band, enabled))
+
+    async def _stage_ssid_name(self, number, name):
+        slots = await self._read_ssid_config()
+        form = rename_form(slots, number, name)  # validates the name and the profile
+        if slots[number].name == name:
+            return  # the configuration (staged values included) already has this name
+        await self._stage(form, lambda before, after: rename_delta_ok(before, after, number, name))
+
+    async def async_change_wifi(self, number, name=None, password=None, hidden=None, enabled=None, scale=None):
+        """Change one SSID profile and/or the radios' transmit power in ONE apply, so Wi-Fi restarts once.
+
+        ``enabled`` maps a band ("0" 2.4 GHz, "1" 5 GHz) to on or off, ``scale`` maps a radio ("wifi0",
+        "wifi1") to a power scale. Every change is staged and checked against the AP's own pending list
+        first; if anything is refused or unexpected what was staged is discarded and nothing is applied.
+        Returns the SSID slots that are live afterwards, or an empty set when nothing differed.
+        """
+        enabled, scale = dict(enabled or {}), dict(scale or {})
+        if name is None and password is None and hidden is None and not enabled and not scale:
+            raise ValueError("There is nothing to change")
+        return await self._authenticated_read(lambda: self._change_wifi(number, name, password, hidden, enabled, scale))
+
+    async def _change_wifi(self, number, name, password, hidden, enabled, scale):
+        if self.inactive_commit:
+            raise ValueError("Earlier changes were saved but are not running; start them first "
+                             "(netgear_wax.activate_saved_changes)")
+        waiting = await self._read_pending()
+        if any((change.path, change.value) not in self._our_changes for change in waiting):
+            raise ValueError("WAX214 has pending changes that Home Assistant did not stage; discard them first "
+                             "(netgear_wax.discard_pending_changes)")
+        if waiting:
+            await self._discard()  # left over from an earlier attempt of ours that was cut short
+        try:
+            if name is not None:
+                await self._stage_ssid_name(number, name)
+            if password is not None:
+                await self._stage_ssid_password(number, password)
+            if hidden is not None:
+                await self._stage_ssid_hidden(number, bool(hidden))
+            for band, wanted in enabled.items():
+                await self._stage_ssid(number, band, bool(wanted))
+            for device, wanted in scale.items():
+                await self._stage_power_scale(device, wanted)
+        except BaseException:
+            try:
+                await self._discard()
+            except (aiohttp.ClientError, ValueError, TimeoutError, _SessionExpired):
+                _LOGGER.debug("Could not discard the changes staged by a failed WAX214 change", exc_info=True)
+            raise
+        staged = await self._read_pending()
+        if not staged:
+            return set()  # everything already was as requested
+        await self._read_ssid_config()  # the apply checks the running state against the profiles as now configured
+        return await self.async_apply_changes({(change.path, change.value) for change in staged})
+
+    async def _stage(self, form, accepted):
+        """Post a complete request body, then accept the result only if the AP's own pending list is
+        exactly what was wanted. On a clean AP a surprise is discarded again completely."""
+        before = await self._read_pending()
+        if any((change.path, change.value) not in self._our_changes for change in before):
+            raise ValueError("WAX214 has pending changes that Home Assistant did not stage; discard them first (netgear_wax.discard_pending_changes)")
+        await self._request(self._path("system/ajax_setCsrf"))
+        await self._request(self._path("network/wireless_device"), data=form)
+        after = await self._read_pending()
+        if not accepted(before, after):
+            if not before:
+                # Nothing of ours was waiting, so the surprise is safe to take back completely.
+                await self._request(self._path("system/ajax_setCsrf"))
+                await self._request(self._path("uci/revert") + "?redir=")
+            raise ValueError("WAX214 did not stage exactly the requested change" + ("" if before else "; it was discarded"))
+        self._our_changes = {(change.path, change.value) for change in after}
+
+    def _base_path(self, suffix):
+        """Paths outside /admin (the service control) carry the session token the same way."""
+        if not self._stok:
+            raise ValueError("WAX214 session token is missing")
+        return f"/cgi-bin/luci/;stok={self._stok}/{suffix}"
+
+    async def _read_pending(self):
+        text = (await self._request(self._path("uci/changes_amount"))).strip()
+        if not re.fullmatch(r"\d{1,3}", text):
+            raise ValueError("WAX214 pending-change count could not be read")
+        count = int(text)
+        if count == 0:
+            return []
+        changes = parse_changes(await self._request(self._path("uci/changes")))
+        # The AP's own count is the integrity check: every staged option must have been understood.
+        if changes is None or len(changes) != count:
+            raise ValueError("WAX214 pending changes could not be read reliably")
+        return changes
+
+    async def async_discard_changes(self):
+        """Throw away everything staged. Raises unless the AP then reports nothing pending."""
+        await self._authenticated_read(self._discard)
+
+    async def _discard(self):
+        await self._request(self._path("system/ajax_setCsrf"))
+        await self._request(self._path("uci/revert") + "?redir=")
+        if await self._read_pending():
+            raise ValueError("WAX214 still has pending changes after discarding them")
+        self._our_changes = set()
+
+    async def async_apply_changes(self, expected_changes):
+        """Commit and apply the staged changes, then confirm from the running state.
+
+        Returns the set of SSID slots that are live. ``expected_changes`` are the ``(option, value)``
+        pairs that were just staged; if the AP's list is anything else (someone changed it meanwhile),
+        nothing is applied. The commit and the restart are never retried: a session that ends in the
+        middle is reported, not repeated.
+        """
+        changes = await self._authenticated_read(self._read_pending)
+        if not changes:
+            raise ValueError("WAX214 has no pending changes to apply")
+        if {(change.path, change.value) for change in changes} != set(expected_changes):
+            raise ValueError("WAX214 pending changes are not the ones that were staged")
+        expected = expected_runtime(changes)
+        verify = {"names": expected_names(changes), "hidden": expected_hidden(changes), "scale": expected_scale(changes)}
+        try:
+            await self._run_apply(expected, verify)
+            live = await self._confirm_runtime(expected, verify["names"])
+            await self._verify_hidden(verify["hidden"])
+            await self._verify_power_scale(verify["scale"])
+            self._our_changes = set()
+            self.inactive_commit = None
+            return live
+        except _SessionExpired:
+            self._logged_in = False
+            raise ValueError("WAX214 session ended during the apply; check the access point before retrying") from None
+
+    async def _run_apply(self, expected, verify):
+        await self._request(self._path("system/ajax_setCsrf"))
+        try:
+            reply = await self._request(self._path("uci/saveapply") + "?redir=")
+        except aiohttp.ClientError:
+            # The commit may have gone through although its reply never reached us. The AP's own list tells.
+            if await self._committed_after_lost_reply(expected, verify):
+                raise ValueError("WAX214 may have committed the changes, but its reply was lost; check the access point") from None
+            raise
+        # saveapply only commits; the restart that makes it live is what the reply's page asks for.
+        match = RESTART_PATTERN.search(reply)
+        services = match[1] if match else RESTART_DEFAULT
+        allowed = set(services.split(",")) <= RESTART_SERVICES
+        # From here on the changes are saved but not running until the restart has finished and the
+        # running state has followed. Remember that, whatever goes wrong next.
+        self.inactive_commit = self._inactive_record(services if allowed else RESTART_DEFAULT, expected, verify)
+        if not allowed:
+            raise ValueError(f"WAX214 committed the changes but asked for an unexpected restart ({services}); check the access point")
+        await self._restart_and_wait(services)
+
+    @staticmethod
+    def _inactive_record(services, expected, verify):
+        return {"services": services, "expected": dict(expected), "names": dict(verify["names"]),
+                "hidden": dict(verify["hidden"]), "scale": dict(verify["scale"])}
+
+    async def _committed_after_lost_reply(self, expected, verify):
+        """After a commit whose reply was lost: were the changes committed? The pending list is empty if so.
+
+        If the list cannot be read either, assume they were: a record that can be cleared is safer than
+        changes that are saved but forgotten.
+        """
+        try:
+            committed = not await self._read_pending()
+        except (aiohttp.ClientError, ValueError, TimeoutError, _SessionExpired):
+            committed = True
+        if committed:
+            self.inactive_commit = self._inactive_record(RESTART_DEFAULT, expected, verify)
+        return committed
+
+    async def _patient_request(self, make_path):
+        """A read made while the AP may be restarting: if its session has ended, log in once more and ask again.
+
+        ``make_path`` returns the path, because a new login changes the session token that is part of it.
+        """
+        try:
+            return await self._request(make_path())
+        except _SessionExpired:
+            await self.async_login()
+            return await self._request(make_path())
+
+    async def _restart_and_wait(self, services):
+        """Send the service restart once (never resent) and wait until the AP reports it finished."""
+        try:
+            await self._request(self._base_path(f"servicectl/restart/{services}"))
+        except aiohttp.ClientError:
+            pass  # Never resend a restart that may have been accepted; the status poll tells.
+        try:
+            async with asyncio.timeout(APPLY_FINISH_TIMEOUT):
+                while True:
+                    await asyncio.sleep(APPLY_POLL_INTERVAL)
+                    try:
+                        status = (await self._patient_request(lambda: self._base_path("servicectl/status"))).strip()
+                    except (aiohttp.ClientError, ValueError):
+                        continue  # the AP can be busy while it restarts
+                    if status == "finish":
+                        return
+        except TimeoutError:
+            raise ValueError("WAX214 did not finish applying in time; check the access point") from None
+
+    async def async_activate_commit(self):
+        """Start the restart that a failed apply missed, then confirm from the running state.
+
+        Only possible while changes are saved but not running (``inactive_commit``). Returns the live slots.
+        """
+        state = self.inactive_commit
+        if not state:
+            raise ValueError("WAX214 has no saved changes waiting to be started")
+        await self._authenticated_read(self._read_pending)  # makes sure there is a session
+        try:
+            await self._restart_and_wait(state["services"])
+            live = await self._confirm_runtime(state["expected"], state.get("names"))
+            await self._verify_hidden(state.get("hidden"))
+            await self._verify_power_scale(state.get("scale"))
+        except _SessionExpired:
+            self._logged_in = False
+            raise ValueError("WAX214 session ended during the activation; check the access point before retrying") from None
+        self.inactive_commit = None
+        return live
+
+    def _should_be_live(self, slot, expected):
+        """Whether a profile's network on this band is meant to be running after the apply."""
+        if slot in expected:
+            return expected[slot]
+        match = re.fullmatch(r"wifi([01])_ssid_(\d+)", slot)
+        profile = (self.ssid_config or {}).get(int(match[2])) if match else None
+        return bool(profile and profile.bands.get(match[1]))
+
+    async def _confirm_runtime(self, expected, names=None):
+        """Wait until the SSIDs that were switched on or off really are, and renamed ones show the new name.
+
+        Everything here is read from the running state. A password cannot be read back and is not checked.
+        """
+        names = names or {}
+        live = set()
+        try:
+            async with asyncio.timeout(APPLY_CONFIRM_TIMEOUT):
+                while True:
+                    try:
+                        result = json.loads(await self._patient_request(lambda: self._path("status/overview") + "?status=1"))
+                        networks = parse_networks(result)
+                        live = set(networks)
+                    except (aiohttp.ClientError, ValueError, TypeError):
+                        live = None
+                    if live is not None and all((slot in live) == wanted for slot, wanted in expected.items()) and all(
+                            networks[slot]["ssid"].casefold() == str(name).casefold() if slot in networks
+                            else not self._should_be_live(slot, expected)
+                            for slot, name in names.items()):
+                        return live
+                    await asyncio.sleep(APPLY_CONFIRM_INTERVAL)
+        except TimeoutError:
+            raise ValueError("WAX214 committed the changes but the running state did not follow; check the access point") from None
+
+    async def _verify_setting(self, wanted, read_state, what):
+        """Check a saved setting of everything that was changed (best effort).
+
+        A page that cannot be read is skipped; only a clear mismatch fails.
+        """
+        for key, value in wanted.items():
+            try:
+                try:
+                    async with asyncio.timeout(SSID_REQUEST_TIMEOUT):
+                        state = await read_state(key)
+                except _SessionExpired:
+                    await self.async_login()  # the session ended: log in once more and ask again
+                    async with asyncio.timeout(SSID_REQUEST_TIMEOUT):
+                        state = await read_state(key)
+            except (aiohttp.ClientError, ValueError, TimeoutError, _SessionExpired):
+                continue
+            if state is None:
+                continue
+            if state != value:
+                raise ValueError(f"WAX214 committed the changes but {what} is not as requested; check the access point")
+
+    async def _verify_hidden(self, hidden):
+        """Check the saved name visibility of profiles whose hidden flag changed (a profile that is gone is skipped)."""
+        wanted = {int(number): value for number, value in (hidden or {}).items() if int(number) in (self.ssid_config or {})}
+        await self._verify_setting(wanted, self._read_hidden, "the network name visibility")
+
+    async def _verify_power_scale(self, scale):
+        """Check the saved transmit power scale of radios that were changed."""
+        wanted = {device: value for device, value in (scale or {}).items() if device in RADIOS}
+        await self._verify_setting(wanted, self._read_scale, "the transmit power scale")
 
     async def async_reboot(self):
         """Authenticate before submitting once, then require the reboot countdown page."""
