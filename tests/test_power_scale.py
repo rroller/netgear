@@ -155,13 +155,13 @@ async def test_a_scale_never_mixes_with_changes_home_assistant_did_not_stage():
     client._session.post.assert_not_called()
 
 
-async def test_a_surprising_result_on_a_clean_access_point_is_discarded():
+async def test_a_surprising_result_on_a_clean_access_point_requires_manual_review():
     surprise = page(("wireless.wifi0.tpscale", "1"), ("wireless.wifi1_ssid_1.disabled", "1"))
     client = logged_in([response(AP), response(scale_page()), response("0"), response(""), response("2"), response(surprise), response(""), response("")],
                        [response("")])
-    with pytest.raises(ValueError, match="it was discarded"):
+    with pytest.raises(ValueError, match="review pending changes"):
         await client._stage_power_scale("wifi0", "1")
-    assert paths(client)[-2:] == [f"{BASE}/admin/system/ajax_setCsrf", f"{BASE}/admin/uci/revert?redir="]
+    assert not any("revert" in path for path in paths(client))
     assert not client._our_changes
 
 

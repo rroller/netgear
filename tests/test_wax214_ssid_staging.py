@@ -69,14 +69,14 @@ async def test_changes_that_this_integration_staged_earlier_may_be_stacked():
     assert ("wireless.wifi1_ssid_2.hidden", "1") in client._our_changes and ("dhcp.guest.ignore", "1") in client._our_changes
 
 
-async def test_a_surprising_result_on_a_clean_access_point_is_discarded_completely():
-    """The partial request that once also switched the main networks off must be taken back."""
+async def test_a_surprising_result_on_a_clean_access_point_requires_manual_review():
+    """The partial request that once also switched the main networks off must not trigger a global revert of potentially concurrent changes."""
     surprise = page(*GUEST_OFF, ("wireless.wifi1_ssid_1.disabled", "1"))
     client = logged_in([response(AP), response("0"), response(""), response("4"), response(surprise), response(""), response("")],
                        [response("")])
-    with pytest.raises(ValueError, match="it was discarded"):
+    with pytest.raises(ValueError, match="review pending changes"):
         await client._stage_ssid(3, "1", False)
-    assert paths(client)[-2:] == [f"{BASE}/admin/system/ajax_setCsrf", f"{BASE}/admin/uci/revert?redir="]
+    assert not any("revert" in path for path in paths(client))
     assert not client._our_changes
 
 
@@ -138,14 +138,14 @@ async def test_a_rename_never_mixes_with_changes_home_assistant_did_not_stage():
     client._session.post.assert_not_called()
 
 
-async def test_a_surprising_result_of_a_rename_on_a_clean_access_point_is_discarded():
+async def test_a_surprising_result_of_a_rename_on_a_clean_access_point_requires_manual_review():
     surprise = page(("wireless.wifi0_ssid_3.ssid", "newname"), ("wireless.wifi1_ssid_3.ssid", "newname"),
                     ("wireless.wifi1_ssid_1.disabled", "1"))
     client = logged_in([response(AP), response("0"), response(""), response("3"), response(surprise), response(""), response("")],
                        [response("")])
-    with pytest.raises(ValueError, match="it was discarded"):
+    with pytest.raises(ValueError, match="review pending changes"):
         await client._stage_ssid_name(3, "NewName")
-    assert paths(client)[-2:] == [f"{BASE}/admin/system/ajax_setCsrf", f"{BASE}/admin/uci/revert?redir="]
+    assert not any("revert" in path for path in paths(client))
     assert not client._our_changes
 
 
@@ -188,13 +188,13 @@ async def test_hiding_never_mixes_with_changes_home_assistant_did_not_stage():
     client._session.post.assert_not_called()
 
 
-async def test_a_surprising_result_of_hiding_on_a_clean_access_point_is_discarded():
+async def test_a_surprising_result_of_hiding_on_a_clean_access_point_requires_manual_review():
     surprise = page(("wireless.wifi0_ssid_3.hidden", "1"), ("wireless.wifi1_ssid_3.hidden", "1"), ("wireless.wifi1_ssid_1.disabled", "1"))
     client = logged_in([response(AP), response(dialog_page()), response("0"), response(""), response("3"), response(surprise),
                         response(""), response("")], [response("")])
-    with pytest.raises(ValueError, match="it was discarded"):
+    with pytest.raises(ValueError, match="review pending changes"):
         await client._stage_ssid_hidden(3, True)
-    assert paths(client)[-2:] == [f"{BASE}/admin/system/ajax_setCsrf", f"{BASE}/admin/uci/revert?redir="]
+    assert not any("revert" in path for path in paths(client))
 
 
 # -- the password through the client --------------------------------------------------------------
@@ -233,14 +233,14 @@ async def test_an_invalid_password_is_refused_before_anything_is_sent_and_is_not
     assert password == "" or password not in str(caught.value)
 
 
-async def test_the_six_collateral_changes_seen_with_an_un_normalised_body_are_refused_and_discarded():
+async def test_the_six_collateral_changes_seen_with_an_un_normalised_body_are_refused_for_manual_review():
     collateral = page(*[(f"wireless.wifi{b}_ssid_3.{o}", v) for b in "01"
                         for o, v in (("encryption", "psk2"), ("ieee80211w", "0"), ("security", "psk2"))])
     client = logged_in([response(AP), response(dialog_page()), response("0"), response(""), response("6"), response(collateral),
                         response(""), response("")], [response("")])
-    with pytest.raises(ValueError, match="it was discarded"):
+    with pytest.raises(ValueError, match="review pending changes"):
         await client._stage_ssid_password(3, "Passw0rd!x")
-    assert paths(client)[-1] == f"{BASE}/admin/uci/revert?redir="
+    assert not any("revert" in path for path in paths(client))
 
 
 async def test_the_password_never_appears_in_the_request_path_or_in_an_error_chain():

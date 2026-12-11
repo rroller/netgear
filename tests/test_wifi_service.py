@@ -78,14 +78,15 @@ async def test_changes_that_home_assistant_did_not_stage_are_never_touched():
 
 async def test_leftovers_of_an_earlier_attempt_of_ours_are_discarded_first():
     leftover = change()
-    client, calls = client_with([[leftover], [change("ssid", "New")]])
+    client, calls = client_with([[leftover], [leftover], [change("ssid", "New")]])
     client._our_changes = {(leftover.path, leftover.value)}
     await client.async_change_wifi(2, name="New")
     assert calls[0] == "discard" and calls[1] == ("name", 2, "New")
 
 
 async def test_a_refused_change_discards_what_was_staged_and_applies_nothing():
-    client, calls = client_with([[]])
+    client, calls = client_with([[], [change()]])
+    client._our_changes = {(change().path, change().value)}
     client._stage_ssid_password.side_effect = ValueError("WAX214 did not stage exactly the requested change")
     with pytest.raises(ValueError, match="did not stage"):
         await client.async_change_wifi(2, name="Guest", password="a-long-password")
@@ -94,7 +95,8 @@ async def test_a_refused_change_discards_what_was_staged_and_applies_nothing():
 
 
 async def test_a_failed_discard_does_not_hide_the_original_error():
-    client, _ = client_with([[]])
+    client, _ = client_with([[], [change()]])
+    client._our_changes = {(change().path, change().value)}
     client._stage_ssid_name.side_effect = ValueError("refused")
     client._discard.side_effect = aiohttp.ClientError("down")
     with pytest.raises(ValueError, match="refused"):
@@ -190,3 +192,39 @@ def test_all_three_services_are_registered_and_described_in_yaml_and_translation
     in_yaml = set(yaml.safe_load((base / "services.yaml").read_text()))
     in_translations = set(json.loads((base / "translations/en.json").read_text())["services"])
     assert registered == in_yaml == in_translations == {"set_wifi", "discard_pending_changes", "activate_saved_changes"}
+
+
+async def test_foreign_changes_arriving_during_staging_are_not_discarded():
+    client, _ = client_with([[], [change()]])
+    client._stage_ssid_name.side_effect = ValueError("foreign pending changes")
+    with pytest.raises(ValueError, match="foreign pending"):
+        await client.async_change_wifi(2, name="Guest")
+    client._discard.assert_not_awaited()
+    client.async_apply_changes.assert_not_awaited()
+
+
+@pytest.mark.parametrize("service_name,data", [
+    ("set_wifi", {"profile": 1, "name": "Guest"}),
+    ("discard_pending_changes", {}), ("activate_saved_changes", {}),
+])
+@pytest.mark.parametrize("admin", [False, True, None])
+async def test_service_registration_enforces_admin_permissions(service_name, data, admin):
+    from homeassistant.core import HomeAssistant, Context
+    from homeassistant.exceptions import Unauthorized
+    client = SimpleNamespace(supports_wifi_changes=True, async_change_wifi=AsyncMock(),
+                             async_discard_changes=AsyncMock(), async_activate_commit=AsyncMock())
+    fake, _, registry = make_hass(client)
+    hass = HomeAssistant("/tmp")
+    hass.data[DOMAIN] = fake.data[DOMAIN]
+    hass.auth = SimpleNamespace(async_get_user=AsyncMock(return_value=SimpleNamespace(is_admin=admin)))
+    services.async_register_services(hass)
+    with patch.object(services.dr, "async_get", return_value=registry):
+        if admin is False:
+            with pytest.raises(Unauthorized):
+                await hass.services.async_call(DOMAIN, service_name, {"device_id": "device-1", **data},
+                                               blocking=True, context=Context(user_id="restricted"))
+        else:
+            await hass.services.async_call(DOMAIN, service_name, {"device_id": "device-1", **data},
+                                           blocking=True, context=Context(user_id="admin" if admin else None))
+    assert sum(m.await_count for m in (client.async_change_wifi, client.async_discard_changes,
+                                       client.async_activate_commit)) == (0 if admin is False else 1)

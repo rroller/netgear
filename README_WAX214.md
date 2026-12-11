@@ -18,6 +18,8 @@ applies it with a single restart.
 | `netgear_wax.discard_pending_changes` | Throws away everything staged on the AP and not applied, including changes made in its own web page. |
 | `netgear_wax.activate_saved_changes` | Restarts Wi-Fi to start changes that were saved but did not start because an apply did not finish. |
 
+These services require an administrator account (or a system automation).
+
 Select the access point as the target device. A name or password applies to
 both bands of the profile. The current state is shown by the existing sensors;
 the service does not add entities.
@@ -27,7 +29,8 @@ the service does not add entities.
 - Every staging request posts the complete form, because the firmware treats a
   missing per-SSID flag as "disabled", and is accepted only if the AP's own
   pending list shows exactly the requested change. If anything is refused or
-  unexpected, what was staged is discarded and nothing is applied.
+  unexpected, nothing is applied. Automatic cleanup only discards verified changes
+  staged by this integration. Unknown pending changes require manual review.
 - The service refuses to start when the AP already has pending changes that this
   integration did not stage (for example from the web UI). It never discards
   those by itself; use `discard_pending_changes` if you decide to.

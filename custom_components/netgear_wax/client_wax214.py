@@ -297,7 +297,7 @@ class NetgearWax214Client(NetgearWax220Client):
             raise ValueError("WAX214 has pending changes that Home Assistant did not stage; discard them first "
                              "(netgear_wax.discard_pending_changes)")
         if waiting:
-            await self._discard()  # left over from an earlier attempt of ours that was cut short
+            await self._discard_owned_changes()  # left over from an earlier attempt of ours that was cut short
         try:
             if name is not None:
                 await self._stage_ssid_name(number, name)
@@ -311,7 +311,7 @@ class NetgearWax214Client(NetgearWax220Client):
                 await self._stage_power_scale(device, wanted)
         except BaseException:
             try:
-                await self._discard()
+                await self._discard_owned_changes()
             except (aiohttp.ClientError, ValueError, TimeoutError, _SessionExpired):
                 _LOGGER.debug("Could not discard the changes staged by a failed WAX214 change", exc_info=True)
             raise
@@ -323,7 +323,7 @@ class NetgearWax214Client(NetgearWax220Client):
 
     async def _stage(self, form, accepted):
         """Post a complete request body, then accept the result only if the AP's own pending list is
-        exactly what was wanted. On a clean AP a surprise is discarded again completely."""
+        exactly what was wanted. Unexpected pending changes require explicit review."""
         before = await self._read_pending()
         if any((change.path, change.value) not in self._our_changes for change in before):
             raise ValueError("WAX214 has pending changes that Home Assistant did not stage; discard them first (netgear_wax.discard_pending_changes)")
@@ -331,11 +331,7 @@ class NetgearWax214Client(NetgearWax220Client):
         await self._request(self._path("network/wireless_device"), data=form)
         after = await self._read_pending()
         if not accepted(before, after):
-            if not before:
-                # Nothing of ours was waiting, so the surprise is safe to take back completely.
-                await self._request(self._path("system/ajax_setCsrf"))
-                await self._request(self._path("uci/revert") + "?redir=")
-            raise ValueError("WAX214 did not stage exactly the requested change" + ("" if before else "; it was discarded"))
+            raise ValueError("WAX214 did not stage exactly the requested change; review pending changes before discarding")
         self._our_changes = {(change.path, change.value) for change in after}
 
     def _base_path(self, suffix):
@@ -360,6 +356,14 @@ class NetgearWax214Client(NetgearWax220Client):
     async def async_discard_changes(self):
         """Throw away everything staged. Raises unless the AP then reports nothing pending."""
         await self._authenticated_read(self._discard)
+
+    async def _discard_owned_changes(self):
+        """Never automatically revert an unknown or concurrently staged change."""
+        pending = await self._read_pending()
+        if any((change.path, change.value) not in self._our_changes for change in pending):
+            raise ValueError("Pending changes need manual review before discarding")
+        if pending:
+            await self._discard()
 
     async def _discard(self):
         await self._request(self._path("system/ajax_setCsrf"))
@@ -399,7 +403,7 @@ class NetgearWax214Client(NetgearWax220Client):
         await self._request(self._path("system/ajax_setCsrf"))
         try:
             reply = await self._request(self._path("uci/saveapply") + "?redir=")
-        except aiohttp.ClientError:
+        except (aiohttp.ClientError, TimeoutError):
             # The commit may have gone through although its reply never reached us. The AP's own list tells.
             if await self._committed_after_lost_reply(expected, verify):
                 raise ValueError("WAX214 may have committed the changes, but its reply was lost; check the access point") from None
@@ -492,6 +496,22 @@ class NetgearWax214Client(NetgearWax220Client):
         profile = (self.ssid_config or {}).get(int(match[2])) if match else None
         return bool(profile and profile.bands.get(match[1]))
 
+    @staticmethod
+    def _validate_runtime(result):
+        """Absence proves an SSID is off only in a readable status response."""
+        if not isinstance(result, dict) or not isinstance(result.get("wifinets"), list):
+            raise ValueError("Unreadable Wi-Fi status")
+        for radio in result["wifinets"]:
+            if (not isinstance(radio, dict) or not radio.get("device")
+                    or radio.get("opmode") not in ("ap", "wds_ap", "sta_ap", "sta", "wds_sta")
+                    or not isinstance(radio.get("networks"), list)):
+                raise ValueError("Unreadable radio status")
+            for network in radio["networks"]:
+                if not isinstance(network, dict) or str(network.get("up")).lower() not in ("true", "false"):
+                    raise ValueError("Unreadable network status")
+                if str(network["up"]).lower() == "true" and not parse_networks({"wifinets": [{**radio, "networks": [network]}]}):
+                    raise ValueError("Unreadable active network status")
+
     async def _confirm_runtime(self, expected, names=None):
         """Wait until the SSIDs that were switched on or off really are, and renamed ones show the new name.
 
@@ -504,6 +524,7 @@ class NetgearWax214Client(NetgearWax220Client):
                 while True:
                     try:
                         result = json.loads(await self._patient_request(lambda: self._path("status/overview") + "?status=1"))
+                        self._validate_runtime(result)
                         networks = parse_networks(result)
                         live = set(networks)
                     except (aiohttp.ClientError, ValueError, TypeError):

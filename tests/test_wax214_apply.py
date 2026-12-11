@@ -422,8 +422,9 @@ async def test_a_commit_that_the_ap_never_accepted_leaves_no_reminder():
     assert client.inactive_commit is None                         # the changes are still waiting, as they were
 
 
-async def test_an_unreadable_list_after_a_lost_reply_is_treated_as_committed():
-    client = logged_in([response("3"), response(CHANGES_PAGE), response(""), aiohttp.ClientConnectionError(),
+@pytest.mark.parametrize("error", [aiohttp.ClientConnectionError(), TimeoutError()])
+async def test_an_unreadable_list_after_a_lost_reply_is_treated_as_committed(error):
+    client = logged_in([response("3"), response(CHANGES_PAGE), response(""), error,
                         aiohttp.ClientConnectionError()])
     with pytest.raises(ValueError, match="reply was lost"):
         await client.async_apply_changes(shown())
@@ -484,3 +485,16 @@ async def test_a_verification_read_whose_session_ended_logs_in_once_more_and_a_f
     client.async_login = AsyncMock(side_effect=ValueError("busy"))
     answers[:] = [_SessionExpired()]
     await client._verify_setting({3: True}, read_state, "x")  # skipped, not an error
+
+
+@pytest.mark.parametrize("bad", [{"error": "unavailable"}, {"wifinets": None},
+    {"wifinets": [{}]}, {"wifinets": [{"device": "wifi0", "opmode": "ap", "networks": [{}]}]}])
+async def test_malformed_status_cannot_confirm_disabled_networks(bad, monkeypatch):
+    import json
+    client = logged_in([])
+    client.inactive_commit = {"services": "dhcp,wireless"}
+    client._patient_request = AsyncMock(return_value=json.dumps(bad))
+    monkeypatch.setattr(client_wax214, "APPLY_CONFIRM_TIMEOUT", .01)
+    with pytest.raises(ValueError, match="running state did not follow"):
+        await client._confirm_runtime({"wifi0_ssid_1": False})
+    assert client.inactive_commit is not None

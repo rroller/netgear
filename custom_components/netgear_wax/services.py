@@ -5,6 +5,7 @@ import voluptuous as vol
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, device_registry as dr
+from homeassistant.helpers.service import async_register_admin_service
 
 from .const import DOMAIN
 
@@ -94,6 +95,6 @@ def async_register_services(hass: HomeAssistant) -> None:
     async def activate(call: ServiceCall) -> None:
         await async_activate_saved(hass, call)
 
-    hass.services.async_register(DOMAIN, SERVICE_SET_WIFI, set_wifi, schema=SET_WIFI_SCHEMA)
-    hass.services.async_register(DOMAIN, SERVICE_DISCARD_PENDING, discard, schema=DEVICE_SCHEMA)
-    hass.services.async_register(DOMAIN, SERVICE_ACTIVATE_SAVED, activate, schema=DEVICE_SCHEMA)
+    async_register_admin_service(hass, DOMAIN, SERVICE_SET_WIFI, set_wifi, schema=SET_WIFI_SCHEMA)
+    async_register_admin_service(hass, DOMAIN, SERVICE_DISCARD_PENDING, discard, schema=DEVICE_SCHEMA)
+    async_register_admin_service(hass, DOMAIN, SERVICE_ACTIVATE_SAVED, activate, schema=DEVICE_SCHEMA)
