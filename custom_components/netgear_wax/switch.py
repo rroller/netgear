@@ -33,7 +33,15 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
                 switches.append(NetgearSsidBinarySwitch(coordinator, entry, ssid))
 
     if getattr(coordinator.client, "supports_led_control", False):
-        switches.extend(NetgearLedSwitch(coordinator, entry, led) for led in LED_NAMES)
+        switches.extend(
+            NetgearLedSwitch(coordinator, entry, led) for led in getattr(coordinator.client, "led_names", LED_NAMES)
+        )
+
+    if getattr(coordinator.client, "supports_guest_control", False):
+        switches.extend(NetgearGuestSwitch(coordinator, entry, band) for band in coordinator.client.guest_bands)
+
+    if getattr(coordinator.client, "supports_client_access", False):
+        switches.extend(NetgearAccessControlSwitch(coordinator, entry, network) for network in ("main", "guest"))
 
     if switches:
         async_add_devices(switches)
@@ -54,12 +62,17 @@ class NetgearLedSwitch(NetgearBaseEntity, SwitchEntity):
         NetgearBaseEntity.__init__(self, coordinator, config_entry)
         SwitchEntity.__init__(self)
         self._led = led
-        self._attr_name = f"{coordinator.get_device_name()} {LED_LABELS[led]} LED"
+        self._attr_name = f"{coordinator.get_device_name()} {LED_LABELS.get(led) or led.title()} LED"
 
     @property
     def unique_id(self):
         """Return a unique ID for this LED of this access point."""
         return f"{self._coordinator.get_mac()}_led_{self._led}"
+
+    @property
+    def assumed_state(self):
+        """Some devices cannot report their LED; the last command is then all that is known."""
+        return getattr(self._coordinator.client, "leds_assumed", False)
 
     @property
     def is_on(self):
@@ -90,6 +103,93 @@ class NetgearLedSwitch(NetgearBaseEntity, SwitchEntity):
         except (aiohttp.ClientError, ValueError, TimeoutError) as error:
             raise HomeAssistantError("LED change could not be confirmed; check the access point before retrying") from error
         self.async_write_ha_state()
+
+
+class NetgearGuestSwitch(NetgearBaseEntity, SwitchEntity):
+    """The guest Wi-Fi of one band of an extender. Changing it re-saves the guest settings and takes a moment.
+
+    Disabled by default. It refuses to switch on a guest network that has no WPA2/WPA3 security.
+    """
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_entity_registry_enabled_default = False
+    _attr_icon = "mdi:wifi-star"
+
+    def __init__(self, coordinator: NetgearDataUpdateCoordinator, config_entry, band: str):
+        NetgearBaseEntity.__init__(self, coordinator, config_entry)
+        SwitchEntity.__init__(self)
+        self._band = band
+        self._attr_name = f"{coordinator.get_device_name()} {band} guest Wi-Fi"
+
+    @property
+    def unique_id(self):
+        return f"{self._coordinator.get_mac()}_guest_wifi_{self._band}"
+
+    @property
+    def is_on(self):
+        metrics = getattr(self._coordinator.client, "metrics", None) or {}
+        value = ((metrics.get("radios") or {}).get(self._band) or {}).get("guest_enabled")
+        return value if isinstance(value, bool) else None
+
+    async def async_turn_on(self, **kwargs):  # pylint: disable=unused-argument
+        await self._set(True)
+
+    async def async_turn_off(self, **kwargs):  # pylint: disable=unused-argument
+        await self._set(False)
+
+    async def _set(self, on: bool):
+        try:
+            async with self._coordinator._update_lock:
+                await self._coordinator.client.async_set_guest(self._band, on)
+        except (aiohttp.ClientError, ValueError, TimeoutError) as error:
+            raise HomeAssistantError(f"Guest network change failed: {error}") from error
+        self.async_write_ha_state()
+        # Let the guest binary sensors catch up now instead of at the next regular refresh.
+        await self._coordinator.async_request_refresh()
+
+
+class NetgearAccessControlSwitch(NetgearBaseEntity, SwitchEntity):
+    """The extender's access control (block list) of the main or the guest network.
+
+    The extender keeps a deny list: switching access control on blocks nobody by itself, only the clients put
+    on the list (see the set_client_access service). Disabled by default. The list is re-sent unchanged.
+    """
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_entity_registry_enabled_default = False
+    _attr_icon = "mdi:shield-account"
+
+    def __init__(self, coordinator: NetgearDataUpdateCoordinator, config_entry, network: str):
+        NetgearBaseEntity.__init__(self, coordinator, config_entry)
+        SwitchEntity.__init__(self)
+        self._network = network
+        label = "access control" if network == "main" else "guest access control"
+        self._attr_name = f"{coordinator.get_device_name()} {label}"
+
+    @property
+    def unique_id(self):
+        return f"{self._coordinator.get_mac()}_access_control_{self._network}"
+
+    @property
+    def is_on(self):
+        metrics = getattr(self._coordinator.client, "metrics", None) or {}
+        value = (metrics.get("access_control") or {}).get(self._network)
+        return value if isinstance(value, bool) else None
+
+    async def async_turn_on(self, **kwargs):  # pylint: disable=unused-argument
+        await self._set(True)
+
+    async def async_turn_off(self, **kwargs):  # pylint: disable=unused-argument
+        await self._set(False)
+
+    async def _set(self, on: bool):
+        try:
+            async with self._coordinator._update_lock:
+                await self._coordinator.client.async_set_access_control(self._network, on)
+        except (aiohttp.ClientError, ValueError, TimeoutError) as error:
+            raise HomeAssistantError(f"Access control change failed: {error}") from error
+        self.async_write_ha_state()
+        await self._coordinator.async_request_refresh()
 
 
 class NetgearSsidBinarySwitch(NetgearBaseEntity, SwitchEntity):

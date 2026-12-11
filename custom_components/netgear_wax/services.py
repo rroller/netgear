@@ -1,4 +1,6 @@
-"""Services of the Netgear WAX integration: Wi-Fi changes of an original WAX214, applied in one restart."""
+"""Services of the Netgear WAX integration: EAX15 extender controls and original WAX214 Wi-Fi changes."""
+
+import re
 
 import aiohttp
 import voluptuous as vol
@@ -7,7 +9,27 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.service import async_register_admin_service
 
+from .client_names import normalize_mac
 from .const import DOMAIN
+
+SERVICE_SET_CLIENT_ACCESS = "set_client_access"
+SET_CLIENT_ACCESS_SCHEMA = vol.Schema({
+    vol.Required("device_id"): vol.All(cv.ensure_list, [cv.string]),
+    vol.Required("mac_address"): cv.string,
+    vol.Required("blocked"): cv.boolean,
+    vol.Optional("network", default="main"): vol.In(["main", "guest"]),
+})
+
+SERVICE_SET_GUEST_WIFI = "set_guest_wifi"
+SET_GUEST_WIFI_SCHEMA = vol.All(
+    vol.Schema({
+        vol.Required("device_id"): vol.All(cv.ensure_list, [cv.string]),
+        vol.Required("band"): vol.In(["2.4GHz", "5GHz"]),
+        vol.Optional("name"): cv.string,
+        vol.Optional("password"): cv.string,
+    }),
+    cv.has_at_least_one_key("name", "password"),
+)
 
 SERVICE_SET_WIFI = "set_wifi"
 SERVICE_DISCARD_PENDING = "discard_pending_changes"
@@ -32,7 +54,7 @@ SET_WIFI_SCHEMA = vol.All(
 DEVICE_SCHEMA = vol.Schema(_DEVICE)
 
 
-def _coordinators(hass: HomeAssistant, device_ids, capability):
+def _coordinators(hass, device_ids, attribute, message="This device does not support this service"):
     registry = dr.async_get(hass)
     coordinators = []
     for device_id in device_ids:
@@ -40,12 +62,24 @@ def _coordinators(hass: HomeAssistant, device_ids, capability):
         found = None
         for entry_id in (device.config_entries if device else ()):
             candidate = hass.data.get(DOMAIN, {}).get(entry_id)
-            if getattr(getattr(candidate, "client", None), capability, False) is True:
+            if getattr(getattr(candidate, "client", None), attribute, False) is True:
                 found = candidate
         if found is None:
-            raise ServiceValidationError("This device does not support this service")
+            raise ServiceValidationError(message)
         coordinators.append(found)
     return coordinators
+
+
+async def async_set_guest_wifi(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Change the guest network name and/or passphrase of one band. Neither value is ever logged."""
+    coordinators = _coordinators(hass, call.data["device_id"], "supports_guest_control", "This device cannot change guest Wi-Fi")
+    for coordinator in coordinators:
+        try:
+            async with coordinator._update_lock:
+                await coordinator.client.async_set_guest_wifi(call.data["band"], call.data.get("name"), call.data.get("password"))
+        except (aiohttp.ClientError, ValueError, TimeoutError) as error:
+            raise HomeAssistantError(f"The guest Wi-Fi could not be changed: {error}") from error
+        await coordinator.async_request_refresh()
 
 
 async def _run(coordinator, action, what):
@@ -85,7 +119,40 @@ async def async_activate_saved(hass: HomeAssistant, call: ServiceCall) -> None:
         await _run(coordinator, lambda client: client.async_activate_commit(), "The saved changes could not be started")
 
 
+async def async_set_client_access(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Block or allow one client on the selected extenders."""
+    mac = normalize_mac(call.data["mac_address"])
+    if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
+        raise ServiceValidationError("That is not a valid MAC address")
+    registry = dr.async_get(hass)
+    coordinators = []
+    for device_id in call.data["device_id"]:
+        device = registry.async_get(device_id)
+        found = None
+        for entry_id in (device.config_entries if device else ()):
+            candidate = hass.data.get(DOMAIN, {}).get(entry_id)
+            if getattr(getattr(candidate, "client", None), "supports_client_access", False) is True:
+                found = candidate
+        if found is None:
+            raise ServiceValidationError("This device cannot block clients")
+        coordinators.append(found)
+    for coordinator in coordinators:
+        try:
+            async with coordinator._update_lock:
+                await coordinator.client.async_set_client_blocked(mac, call.data["blocked"], call.data["network"])
+        except (aiohttp.ClientError, ValueError, TimeoutError) as error:
+            raise HomeAssistantError(f"The client could not be {'blocked' if call.data['blocked'] else 'allowed'}: {error}") from error
+        await coordinator.async_request_refresh()
+
+
 def async_register_services(hass: HomeAssistant) -> None:
+    """Register every service as an administrator service: each one changes the network."""
+    async def block_or_allow(call: ServiceCall) -> None:
+        await async_set_client_access(hass, call)
+
+    async def guest_wifi(call: ServiceCall) -> None:
+        await async_set_guest_wifi(hass, call)
+
     async def set_wifi(call: ServiceCall) -> None:
         await async_set_wifi(hass, call)
 
@@ -95,6 +162,8 @@ def async_register_services(hass: HomeAssistant) -> None:
     async def activate(call: ServiceCall) -> None:
         await async_activate_saved(hass, call)
 
+    async_register_admin_service(hass, DOMAIN, SERVICE_SET_CLIENT_ACCESS, block_or_allow, schema=SET_CLIENT_ACCESS_SCHEMA)
+    async_register_admin_service(hass, DOMAIN, SERVICE_SET_GUEST_WIFI, guest_wifi, schema=SET_GUEST_WIFI_SCHEMA)
     async_register_admin_service(hass, DOMAIN, SERVICE_SET_WIFI, set_wifi, schema=SET_WIFI_SCHEMA)
     async_register_admin_service(hass, DOMAIN, SERVICE_DISCARD_PENDING, discard, schema=DEVICE_SCHEMA)
     async_register_admin_service(hass, DOMAIN, SERVICE_ACTIVATE_SAVED, activate, schema=DEVICE_SCHEMA)

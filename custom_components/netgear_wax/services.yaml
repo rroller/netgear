@@ -1,6 +1,56 @@
 # Describes the format for available Netgear services
 # https://developers.home-assistant.io/docs/dev_101_services/
 
+set_client_access:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          multiple: true
+          filter:
+            integration: netgear_wax
+    mac_address:
+      required: true
+      example: AA:BB:CC:DD:EE:FF
+      selector:
+        text: null
+    blocked:
+      required: true
+      default: true
+      selector:
+        boolean: null
+    network:
+      default: main
+      selector:
+        select:
+          options:
+          - main
+          - guest
+set_guest_wifi:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          multiple: true
+          filter:
+            integration: netgear_wax
+    band:
+      required: true
+      selector:
+        select:
+          options:
+          - 2.4GHz
+          - 5GHz
+    name:
+      example: Guest
+      selector:
+        text: null
+    password:
+      selector:
+        text:
+          type: password
 set_wifi:
   fields:
     device_id:

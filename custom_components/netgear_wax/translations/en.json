@@ -101,7 +101,68 @@
       "already_tracked": "This client is already selected on another integration entry. Configure each client once; all APs contribute sightings."
     }
   },
+  "issues": {
+    "session_busy": {
+      "title": "{name}: another administrator is logged in",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Take over the login?",
+            "description": "Home Assistant cannot log in to **{name}** because someone or something else is logged in to its web page.\n\nIf that is you, simply log out there. This message then goes away by itself.\n\nIf you take over, the other session is ended **immediately**. Press Submit to take over. Close this window to leave it alone."
+          }
+        },
+        "abort": {
+          "not_available": "This access point cannot be taken over from here (it is not set up in Home Assistant right now).",
+          "takeover_failed": "The take-over did not work: {error}. Nothing was changed."
+        }
+      }
+    }
+  },
   "services": {
+    "set_client_access": {
+      "name": "Block or allow a client",
+      "description": "Puts a connected client on an extender's block list, or takes it off. Access control must already be switched on at the extender; this never changes it.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The access point or extender to use."
+        },
+        "mac_address": {
+          "name": "MAC address",
+          "description": "The client's MAC address. To block it, it must be connected to the extender."
+        },
+        "blocked": {
+          "name": "Blocked",
+          "description": "On to block the client, off to allow it again."
+        },
+        "network": {
+          "name": "Network",
+          "description": "The extender's main or guest network."
+        }
+      }
+    },
+    "set_guest_wifi": {
+      "name": "Change guest Wi-Fi name or passphrase",
+      "description": "Changes the name and/or passphrase of one band's guest network on an extender. Guests connected to that band have to rejoin. The guest name must differ from the main network names.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The access point or extender to use."
+        },
+        "band": {
+          "name": "Band",
+          "description": "The band whose guest network is changed."
+        },
+        "name": {
+          "name": "Guest network name",
+          "description": "The new name: 1 to 32 printable ASCII characters, without backslash, quote, backtick or angle brackets."
+        },
+        "password": {
+          "name": "Passphrase",
+          "description": "The new WPA passphrase: 8 to 63 printable ASCII characters, same restrictions. It is not stored or logged by this integration."
+        }
+      }
+    },
     "set_wifi": {
       "name": "Change Wi-Fi settings",
       "description": "Changes one SSID profile and/or the transmit power of an original WAX214 and applies everything with a single Wi-Fi restart: every client is disconnected for about a minute. Refuses when the access point already has changes waiting that this integration did not make.",
