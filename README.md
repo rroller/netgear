@@ -330,10 +330,11 @@ The connected-client count covers wireless associations only. The original
 login reproduces the firmware's MD5 transformation of the password plus a
 newline over HTTPS; it does not retry using plaintext authentication.
 
-SSID changes and firmware availability/installation remain hidden for both
-revisions, and WAX214v2 stays read-only. Original WAX214 provides additional
-read-only memory, CPU, radio, client signal, LAN traffic and per-SSID
-diagnostic sensors. Traffic processing accounts for
+Firmware availability and installation remain hidden for both revisions, and
+WAX214v2 stays read-only (Wi-Fi changes for the original WAX214 are described
+[below](#changing-wi-fi-settings-original-wax214-optional)). Original WAX214
+provides additional read-only memory, CPU, radio, client signal, LAN traffic
+and per-SSID diagnostic sensors. Traffic processing accounts for
 32-bit counter wraps using the retained samples; gaps outside the AP's history
 cannot be recovered and show unknown for that poll.
 
@@ -350,12 +351,19 @@ countdown acknowledgement; a lost or unrecognized reply is reported as
 uncertain, so check the AP before trying again. The button does not wait for
 the AP to finish restarting.
 
-Not exposed on the original WAX214: SSID on/off and blocking a client. Its
-Wireless form is built by the page's scripts (most field names are absent from
-the delivered page) and a form post treats a missing checkbox as unchecked, so
-a partial post could switch other networks off. The page's "Kick" adds the
-client's MAC address to that SSID's deny list and enables deny mode, a
+Not exposed on the original WAX214: blocking a client. The page's "Kick" adds
+the client's MAC address to that SSID's deny list and enables deny mode, a
 persistent block that only takes effect through Save & Apply.
+
+#### Changing Wi-Fi settings (original WAX214, optional)
+
+The original WAX214 can change a few Wi-Fi settings from Home Assistant with the
+`netgear_wax.set_wifi` service: switch a network on or off per band, hide its
+name, rename it, set a new WPA2 password and set the transmit power. One call
+stages everything and applies it with a single Wi-Fi restart (about a minute,
+every client is disconnected). Two more services discard pending changes and
+start saved ones. The fields, the safety rules, the limits and what was tested
+are described in [README_WAX214.md](https://github.com/rroller/netgear/blob/main/README_WAX214.md).
 
 **Both revisions have owner-reported hardware validation:**
 

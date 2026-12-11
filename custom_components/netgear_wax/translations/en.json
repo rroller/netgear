@@ -100,5 +100,78 @@
       "no_clients_selected": "Select at least one client to enable tracking.",
       "already_tracked": "This client is already selected on another integration entry. Configure each client once; all APs contribute sightings."
     }
+  },
+  "services": {
+    "set_wifi": {
+      "name": "Change Wi-Fi settings",
+      "description": "Changes one SSID profile and/or the transmit power of an original WAX214 and applies everything with a single Wi-Fi restart: every client is disconnected for about a minute. Refuses when the access point already has changes waiting that this integration did not make.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The access point or extender to use."
+        },
+        "profile": {
+          "name": "SSID profile",
+          "description": "The SSID profile number (as on the access point's Wireless page). Needed for name, password, hidden and enable."
+        },
+        "name": {
+          "name": "Network name",
+          "description": "New name for both bands of the profile."
+        },
+        "password": {
+          "name": "Password",
+          "description": "New WPA2 password (8 to 63 characters) for both bands. Not stored or logged. Only WPA2 profiles are supported."
+        },
+        "hidden": {
+          "name": "Hidden",
+          "description": "Hide (on) or show (off) the network name."
+        },
+        "enable_2_4ghz": {
+          "name": "Enable on 2.4 GHz",
+          "description": "Switch the profile on or off on 2.4 GHz."
+        },
+        "enable_5ghz": {
+          "name": "Enable on 5 GHz",
+          "description": "Switch the profile on or off on 5 GHz."
+        },
+        "power_2_4ghz": {
+          "name": "Power 2.4 GHz",
+          "description": "Transmit power of the 2.4 GHz radio."
+        },
+        "power_5ghz": {
+          "name": "Power 5 GHz",
+          "description": "Transmit power of the 5 GHz radio."
+        }
+      }
+    },
+    "discard_pending_changes": {
+      "name": "Discard pending changes",
+      "description": "Throws away every change that is staged on the access point and not applied. This includes changes made in its own web page.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The access point or extender to use."
+        }
+      }
+    },
+    "activate_saved_changes": {
+      "name": "Start saved changes",
+      "description": "Restarts Wi-Fi to start changes that were saved but did not start because an apply did not finish.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The access point or extender to use."
+        }
+      }
+    }
+  },
+  "selector": {
+    "power": {
+      "options": {
+        "full": "Full",
+        "half": "Half",
+        "quarter": "Quarter"
+      }
+    }
   }
 }
