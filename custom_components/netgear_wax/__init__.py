@@ -29,6 +29,7 @@ from .client_wac104 import NetgearWac104Client
 from .client_wax220 import NetgearWax220Client
 from .client_wax214 import NetgearWax214Client, NetgearWax214V2Client
 from .client_wax import NetgearWaxClient, DeviceState, Ssid
+from .services import async_register_services
 
 from .const import (
     CONF_FIRMWARE_NOTIFICATIONS,
@@ -77,6 +78,7 @@ async def async_setup(hass: HomeAssistant, config: Config):
     https://developers.home-assistant.io/docs/asyncio_working_with_async/
     """
     hass.data.setdefault(DOMAIN, {})
+    async_register_services(hass)
     return True
 
 

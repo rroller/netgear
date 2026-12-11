@@ -1,2 +1,70 @@
 # Describes the format for available Netgear services
 # https://developers.home-assistant.io/docs/dev_101_services/
+
+set_wifi:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          multiple: true
+          filter:
+            integration: netgear_wax
+    profile:
+      example: 1
+      selector:
+        number:
+          min: 1
+          max: 8
+          mode: box
+    name:
+      example: Guest
+      selector:
+        text: null
+    password:
+      selector:
+        text:
+          type: password
+    hidden:
+      selector:
+        boolean: null
+    enable_2_4ghz:
+      selector:
+        boolean: null
+    enable_5ghz:
+      selector:
+        boolean: null
+    power_2_4ghz:
+      selector:
+        select:
+          translation_key: power
+          options:
+          - full
+          - half
+          - quarter
+    power_5ghz:
+      selector:
+        select:
+          translation_key: power
+          options:
+          - full
+          - half
+          - quarter
+discard_pending_changes:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          multiple: true
+          filter:
+            integration: netgear_wax
+activate_saved_changes:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          multiple: true
+          filter:
+            integration: netgear_wax
