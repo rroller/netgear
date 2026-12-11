@@ -48,6 +48,13 @@ class FakeEax15:
         self.leds_posted = []
         self.guest_posts = []
         self.reboots = 0
+        self.reboot_posts = 0  # every restart POST that reached the admin endpoint, accepted or not
+        self.reboot_login_page = False  # answer the restart POST with the login page (session lapsed)
+        self.status_without_radios = False  # refresh_status.aspx carries only the version block
+        self.devices_missing = set()  # keys left out of refresh_dev.aspx
+        self.drop_after_acl_post = set()  # keys that vanish from refresh_dev.aspx once a toggle was posted
+        self.drop_after_access_post = set()  # likewise after a block/allow post
+        self.block_field_missing = set()  # MACs (upper case) whose entry has no block field
         self.acl = {"main": False, "guest": False}
         self.deny = set()  # blocked MACs (upper case)
         self.offline_blocked = {}  # MAC -> name, blocked clients that are not connected
@@ -93,6 +100,9 @@ class FakeEax15:
     def _wifi_list(self):
         online = [dict(client, block="1" if client["mac"].upper() in self.deny else "0", action="0", vmac="",
                        connType="wifi", deviceModel="unknown") for client in self.clients]
+        for entry in online:
+            if entry["mac"].upper() in self.block_field_missing:
+                del entry["block"]
         offline = [dict(ip="", mac=mac, name=name, block="1", channel="", signal="", rate="", vmac="", ifname="")
                    for mac, name in self.offline_blocked.items()]
         return online + offline
@@ -140,6 +150,9 @@ class FakeEax15:
 
     # -- endpoints --------------------------------------------------------------------------------------------
     def _status_json(self):
+        if self.status_without_radios:
+            return {"version": {"firmware_version": "V1.0.3.36", "hardware_version": "EAX15"}}
+
         def radio(ssid, uplink, channel, guest):
             return {"ap_info": {"ssid": _encode(ssid), "security_type": "WPA2-PSK[AES]", "wireless_ap": "on"},
                     "guest_info": {"ssid": _encode(guest["ssid"]), "wireless_ap": "on" if guest["ap"] else "off"},
@@ -167,9 +180,10 @@ class FakeEax15:
         if path == "update_dev.aspx":
             return self._json({"status": "1"})
         if path == "refresh_dev.aspx":
-            return self._json({"acl_on": "1" if self.acl["main"] else "0", "acl_on_guest": "1" if self.acl["guest"] else "0",
-                               "extender": [{"ip": "192.0.2.20", "mac": "00:11:22:33:44:04", "name": "Office&#45;home", "vmac": ""}],
-                               "extender_guest": [], "wired": [], "wifi": self._wifi_list(), "wifi_guest": []})
+            answer = {"acl_on": "1" if self.acl["main"] else "0", "acl_on_guest": "1" if self.acl["guest"] else "0",
+                      "extender": [{"ip": "192.0.2.20", "mac": "00:11:22:33:44:04", "name": "Office&#45;home", "vmac": ""}],
+                      "extender_guest": [], "wired": [], "wifi": self._wifi_list(), "wifi_guest": []}
+            return self._json({key: value for key, value in answer.items() if key not in self.devices_missing})
         if path == "refresh_led_state.aspx":
             state = "255" if (self.reports_led and self.led_on) else ("0" if self.reports_led else "")
             return self._json({"led_state": state, "led_btn_state": "", "led_on": "", "led_light": "", "led_light3": ""})
@@ -210,6 +224,9 @@ class FakeEax15:
         if flag in ("wlacl_ctl", "wlacl_ctl_guest"):
             return self._acl_toggle_post(flag, fields)
         if flag == "reboot":
+            self.reboot_posts += 1
+            if self.reboot_login_page:
+                return web.Response(text=LOGIN_REDIRECT, content_type="text/html")
             self.reboots += 1
             self.session = None
             self.down_until = self.now + self.reboot_seconds
@@ -255,6 +272,7 @@ class FakeEax15:
         if fields.get(field) not in ("0", "1"):
             return self._json({"status": "0", "msg": "toggle missing"})
         self.acl[network] = fields[field] == "1"
+        self.devices_missing = set(self.drop_after_acl_post)
         return self._json({"status": "1", "wait": "1"})
 
     def _access_post(self, fields):
@@ -277,4 +295,5 @@ class FakeEax15:
                 if not entry["ip"] or entry["ip"] == "":
                     offline[parts[1]] = parts[2]
         self.deny, self.offline_blocked = deny, offline
+        self.devices_missing = set(self.drop_after_access_post)
         return self._json({"status": "1", "wait": "2"})

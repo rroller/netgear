@@ -23,6 +23,35 @@ def _post_name(name):
     return name.replace("+", " ").replace("&nbsp;", " ").replace(" ", "&nbsp;")
 
 
+def _snapshot(devices):
+    """The complete, explicit state the extender reported, or an error.
+
+    Every write re-sends BOTH networks' access-control flags and EVERY client with its block flag. A missing or
+    unrecognised value must never be turned into "off" or "allowed": that could switch the other network's access
+    control off or clear another client's block. So an incomplete snapshot stops the whole write.
+    """
+    if not isinstance(devices, dict):
+        raise AccessFormError("The extender's client list is incomplete")
+    flags = {}
+    for name, (_, key) in NETWORKS.items():
+        value = str(devices.get(key))
+        if value not in ("0", "1"):
+            raise AccessFormError(f"The extender did not say whether access control is on for the {name} network")
+        flags[name] = value == "1"
+    lists = {}
+    for name, (list_key, _) in NETWORKS.items():
+        entries = devices.get(list_key)
+        if not isinstance(entries, list):
+            raise AccessFormError("The extender's client list is incomplete")
+        for entry in entries:
+            if not isinstance(entry, dict) or not normalize_mac(entry.get("mac", "")):
+                raise AccessFormError("A client on the extender has no address")
+            if str(entry.get("block")) not in ("0", "1"):
+                raise AccessFormError("A client on the extender has an unknown block state")
+        lists[name] = entries
+    return flags, lists
+
+
 def build_post(devices, mac, blocked, network="main"):
     """Return (pairs, change) for the save, or (None, None) when the client already is as requested.
 
@@ -31,15 +60,9 @@ def build_post(devices, mac, blocked, network="main"):
     if network not in NETWORKS:
         raise AccessFormError("Unknown network")
     target = normalize_mac(mac)
-    key, acl_key = NETWORKS[network]
-    if str(devices.get(acl_key)) != "1":
+    flags, lists = _snapshot(devices)
+    if not flags[network]:
         raise AccessFormError(f"Access control is off for the {network} network on the extender, so blocking has no effect")
-    lists = {}
-    for name, (list_key, _) in NETWORKS.items():
-        entries = devices.get(list_key)
-        if not isinstance(entries, list):
-            raise AccessFormError("The extender's client list is incomplete")
-        lists[name] = entries
     found = [entry for entry in lists[network] if normalize_mac(entry.get("mac", "")) == target]
     if not found:
         if not blocked:
@@ -48,13 +71,13 @@ def build_post(devices, mac, blocked, network="main"):
     if (str(found[0].get("block")) == "1") == blocked:
         return None, None
 
-    pairs = _form(devices, lists, "wifi_devices", {}, (target, blocked, network))
+    pairs = _form(flags, lists, "wifi_devices", {}, (target, blocked, network))
     return pairs, (target, blocked, network)
 
 
-def _form(devices, lists, flag, toggles, change=None):
+def _form(flags, lists, flag, toggles, change=None):
     """The whole Connected Devices form; ``toggles`` overrides the on/off state of a network, ``change`` flips one client."""
-    on = {name: toggles.get(name, str(devices.get(key)) == "1") for name, (_, key) in NETWORKS.items()}
+    on = {name: toggles.get(name, flags[name]) for name in NETWORKS}
     pairs = [
         ("submit_flag", flag),
         ("devTotalNum", str(len(lists["main"]))),
@@ -82,18 +105,10 @@ def build_toggle_post(devices, network, on):
     """
     if network not in NETWORKS:
         raise AccessFormError("Unknown network")
-    lists = {}
-    for name, (list_key, _) in NETWORKS.items():
-        entries = devices.get(list_key)
-        if not isinstance(entries, list):
-            raise AccessFormError("The extender's client list is incomplete")
-        lists[name] = entries
-    key = NETWORKS[network][1]
-    if key not in devices:
-        raise AccessFormError("The extender does not report its access control state")
-    if (str(devices.get(key)) == "1") == on:
+    flags, lists = _snapshot(devices)
+    if flags[network] == on:
         return None
-    return _form(devices, lists, "wlacl_ctl" if network == "main" else "wlacl_ctl_guest", {network: on})
+    return _form(flags, lists, "wlacl_ctl" if network == "main" else "wlacl_ctl_guest", {network: on})
 
 
 def _item(entry, target, blocked, in_target_list):
@@ -105,9 +120,18 @@ def _item(entry, target, blocked, in_target_list):
 
 
 def is_blocked(devices, mac, network="main"):
-    """Whether the client is on the block list (False when it is not listed)."""
+    """True or False when the extender's own list says so; None when the list or the entry cannot be trusted.
+
+    A client that is not in a complete list is not blocked. A missing list is "unknown", never "nobody is blocked".
+    """
+    entries = devices.get(NETWORKS[network][0]) if isinstance(devices, dict) else None
+    if not isinstance(entries, list):
+        return None
     target = normalize_mac(mac)
-    for entry in devices.get(NETWORKS[network][0]) or []:
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return None
         if normalize_mac(entry.get("mac", "")) == target:
-            return str(entry.get("block")) == "1"
+            value = str(entry.get("block"))
+            return {"1": True, "0": False}.get(value)
     return False

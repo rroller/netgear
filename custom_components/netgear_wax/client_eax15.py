@@ -57,6 +57,12 @@ def _number(value):
     return int(number) if number.is_integer() else number
 
 
+def _flag(value, true_text, false_text):
+    """True or False only for an explicit value; None when the extender did not say (never "off" by default)."""
+    text = str(value).strip().lower()
+    return True if text == true_text else False if text == false_text else None
+
+
 def _known(value):
     value = _text(value)
     return "" if value.lower() == "unknown" else value
@@ -272,12 +278,12 @@ class NetgearEax15Client(NetgearClient):
             self.metrics["radios"][_BANDS[radio]].update(
                 uplink_rate=_number(uplink.get("leaf_rate", uplink.get("signal_strength"))),
                 uplink_channel=_number(uplink.get("leaf_channel")),
-                uplink_connected=str(uplink.get("connection_status")) == "1",
+                uplink_connected=_flag(uplink.get("connection_status"), "1", "0"),
                 ssid=self._ssids[radio][0],
                 guest_ssid=self._ssids[radio][1],
                 security=_text((info.get("ap_info") or {}).get("security_type")),
-                broadcasting=str((info.get("ap_info") or {}).get("wireless_ap")).lower() == "on",
-                guest_enabled=str((info.get("guest_info") or {}).get("wireless_ap")).lower() == "on",
+                broadcasting=_flag((info.get("ap_info") or {}).get("wireless_ap"), "on", "off"),
+                guest_enabled=_flag((info.get("guest_info") or {}).get("wireless_ap"), "on", "off"),
             )
         return status
 
@@ -344,8 +350,8 @@ class NetgearEax15Client(NetgearClient):
                 )
         self._client_count = len(clients)
         self.metrics["access_control"] = {
-            "main": str(result.get("acl_on")) == "1",
-            "guest": str(result.get("acl_on_guest")) == "1",
+            "main": _flag(result.get("acl_on"), "1", "0"),
+            "guest": _flag(result.get("acl_on_guest"), "1", "0"),
         }
         for radio, band in _BANDS.items():
             self.metrics["radios"][band]["clients"] = sum(1 for client in clients.values() if client.radio == radio)
@@ -354,19 +360,27 @@ class NetgearEax15Client(NetgearClient):
         return list(clients.values())
 
     async def async_reboot(self):
-        """Post the "Other" page's own restart form once; the extender then drops every session."""
-        await self._authenticated_read(self._request_reboot)
+        """Post the "Other" page's own restart form once; the extender then drops every session.
 
-    async def _request_reboot(self):
+        The session may be renewed while the form is read. Once the restart has been posted it is never posted
+        again: whatever happens next, the outcome is reported, not repeated.
+        """
+        form = await self._authenticated_read(self._read_restart_form)
+        try:
+            await self._request(form.action, data=form.fields)
+        except _SessionExpired as error:
+            raise ValueError("EAX15 sent its login page after the restart request, so it is not known whether it "
+                             "restarted; check the extender before trying again") from error
+        finally:
+            # The session is gone after a restart.
+            self._logged_in = False
+            self._cookies.clear()
+
+    async def _read_restart_form(self):
         form = _Form(await self._request("/backUpSettings.htm"), "restartForm")
         if form.fields.get("submit_flag") != "reboot":
             raise ValueError("EAX15 restart form is missing")
-        try:
-            await self._request(form.action, data=form.fields)
-        finally:
-            # Never replayed: whether or not it answered, the session is gone after a restart.
-            self._logged_in = False
-            self._cookies.clear()
+        return form
 
     @property
     def leds_assumed(self):
@@ -518,7 +532,7 @@ class NetgearEax15Client(NetgearClient):
         for attempt in range(10):
             try:
                 after = await self._read_devices()
-                if (str(after.get(key)) == "1") == on:
+                if _flag(after.get(key), "1", "0") is on:  # an absent or unreadable flag confirms nothing
                     self.metrics["access_control"][network] = on
                     return
                 await asyncio.sleep(3)  # not applied yet: look again before giving up

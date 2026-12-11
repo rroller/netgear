@@ -204,3 +204,41 @@ async def test_guest_change_needs_something_to_change_and_refuses_main_names(sim
         with pytest.raises(ValueError, match="differ"):
             await client.async_set_guest_wifi("2.4GHz", "Office")  # a main network name in the simulator
     assert sim.guest_posts == []
+
+
+# --- review: a restart is never replayed, and a missing status never confirms "off" -----------------------------------
+
+async def test_a_login_page_in_answer_to_the_restart_post_is_reported_and_the_post_is_not_repeated(sim):
+    client = client_for(sim)
+    await client.async_login()
+    sim.reboot_login_page = True
+    with pytest.raises(ValueError, match="not known whether it restarted"):
+        await client.async_reboot()
+    assert sim.reboot_posts == 1 and sim.reboots == 0  # one attempt, never replayed after a new login
+    assert not client._logged_in
+
+
+async def test_a_session_that_lapsed_before_the_restart_form_was_read_is_renewed_and_the_restart_posted_once(sim):
+    client = client_for(sim)
+    client._logged_in = True  # the client believes it is logged in, the extender does not know it
+    await client.async_reboot()
+    assert sim.reboot_posts == 1 and sim.reboots == 1 and sim.logins == 1
+
+
+async def test_a_guest_switch_off_is_not_confirmed_by_a_status_without_radio_information(sim):
+    sim.guest["24"]["ap"] = True
+    client = client_for(sim)
+    await client.async_get_state()
+    sim.status_without_radios = True
+    with sleep_advancing(sim), pytest.raises(ValueError, match="could not be confirmed"):
+        await client.async_set_guest("2.4GHz", False)
+    assert client.metrics["radios"]["2.4GHz"]["guest_enabled"] is None  # unknown, never "off"
+
+
+async def test_missing_status_fields_are_unknown_not_off(sim):
+    client = client_for(sim)
+    await client.async_get_state()
+    sim.status_without_radios = True
+    await client._authenticated_read(client._read_status)
+    radio = client.metrics["radios"]["5GHz"]
+    assert radio["guest_enabled"] is None and radio["broadcasting"] is None and radio["uplink_connected"] is None

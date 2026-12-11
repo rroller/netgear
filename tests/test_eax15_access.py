@@ -325,3 +325,95 @@ async def test_a_blocked_client_that_is_still_connected_stays_listed(sim):
     await client.async_get_state()
     clients = await client.async_get_wireless_clients(("2.4GHz", "5GHz"))
     assert "aa:bb:cc:00:00:01" in {entry.mac_address for entry in clients}
+
+
+# --- review: an incomplete or odd snapshot never becomes "off" or "allowed" ----------------------------------------------
+
+@pytest.mark.parametrize("missing", ["acl_on", "acl_on_guest"])
+def test_a_write_needs_both_access_control_flags_so_the_other_network_is_never_switched_off(missing):
+    snapshot = devices(acl="1", acl_guest="1")
+    del snapshot[missing]
+    with pytest.raises(AccessFormError, match="did not say whether access control is on"):
+        build_post(snapshot, "AA:BB:CC:00:00:01", True)
+    with pytest.raises(AccessFormError, match="did not say whether access control is on"):
+        build_toggle_post(snapshot, "main", False)
+
+
+@pytest.mark.parametrize("bad", [None, "", "2", "yes", True])
+def test_an_invalid_access_control_flag_stops_the_write(bad):
+    snapshot = devices(acl="1", acl_guest=bad)
+    with pytest.raises(AccessFormError):
+        build_post(snapshot, "AA:BB:CC:00:00:01", True)
+    with pytest.raises(AccessFormError):
+        build_toggle_post(snapshot, "main", False)
+
+
+@pytest.mark.parametrize("bad", ["missing", None, "", "2", "blocked"])
+def test_a_client_without_a_valid_block_state_stops_the_whole_write_instead_of_being_unblocked(bad):
+    wifi = [
+        {"mac": "AA:BB:CC:00:00:01", "name": "Phone", "ip": "192.0.2.31", "block": "0"},
+        {"mac": "AA:BB:CC:00:00:07", "name": "Tablet", "ip": "192.0.2.32", "block": bad},
+    ]
+    if bad == "missing":
+        del wifi[1]["block"]
+    with pytest.raises(AccessFormError, match="unknown block state"):
+        build_post(devices(wifi=wifi), "AA:BB:CC:00:00:01", True)
+    with pytest.raises(AccessFormError, match="unknown block state"):
+        build_toggle_post(devices(acl="0", wifi=wifi), "main", True)
+
+
+def test_a_guest_list_entry_without_a_valid_block_state_stops_the_write_too():
+    guest = [{"mac": "AA:BB:CC:00:00:08", "name": "Visitor", "ip": "192.0.2.40"}]  # no block field
+    with pytest.raises(AccessFormError, match="unknown block state"):
+        build_post(devices(guest=guest), "AA:BB:CC:00:00:01", True)
+
+
+def test_a_complete_snapshot_still_builds_and_keeps_every_block_flag():
+    pairs = dict(build_post(devices(acl="1", acl_guest="1"), "AA:BB:CC:00:00:01", True)[0])
+    assert pairs["accessCtrlToggle"] == "1" and pairs["accessCtrlToggleGuest"] == "1"
+    assert pairs["wifiNewItem0"].startswith("1 AA:BB:CC:00:00:01 ") and pairs["wifiNewItem2"].startswith("1 AA:BB:CC:00:00:09 ")
+
+
+def test_is_blocked_is_unknown_when_the_list_or_the_entry_cannot_be_trusted():
+    assert is_blocked(devices(), "AA:BB:CC:00:00:09") is True
+    assert is_blocked(devices(), "AA:BB:CC:00:00:01") is False
+    assert is_blocked(devices(), "AA:BB:CC:99:99:99") is False  # absent from a complete list: not blocked
+    assert is_blocked({"acl_on": "1"}, "AA:BB:CC:00:00:09") is None  # a missing list is not "nobody is blocked"
+    assert is_blocked({"wifi": "garbage"}, "AA:BB:CC:00:00:09") is None
+    broken = devices(wifi=[{"mac": "AA:BB:CC:00:00:09", "name": "x", "block": "2"}])
+    assert is_blocked(broken, "AA:BB:CC:00:00:09") is None
+
+
+async def test_a_block_is_not_confirmed_by_a_reply_without_the_client_list(sim):
+    sim.drop_after_access_post = {"wifi"}
+    with advancing(sim), pytest.raises(ValueError, match="could not be confirmed"):
+        await client_for(sim).async_set_client_blocked("AA:BB:CC:00:00:01", True)
+
+
+async def test_an_allow_is_not_confirmed_by_a_reply_without_the_client_list(sim):
+    sim.deny = {"AA:BB:CC:00:00:01"}
+    sim.drop_after_access_post = {"wifi"}
+    with advancing(sim), pytest.raises(ValueError, match="could not be confirmed"):
+        await client_for(sim).async_set_client_blocked("AA:BB:CC:00:00:01", False)
+
+
+async def test_an_access_control_switch_off_is_not_confirmed_by_a_reply_without_the_flag(sim):
+    sim.drop_after_acl_post = {"acl_on"}
+    with advancing(sim), pytest.raises(ValueError, match="could not be confirmed"):
+        await client_for(sim).async_set_access_control("main", False)
+
+
+async def test_a_snapshot_with_a_client_lacking_its_block_field_sends_nothing(sim):
+    sim.block_field_missing = {"AA:BB:CC:00:00:02"}
+    with advancing(sim), pytest.raises(ValueError, match="unknown block state"):
+        await client_for(sim).async_set_client_blocked("AA:BB:CC:00:00:01", True)
+    assert sim.access_posts == []
+    assert sim.deny == set()
+
+
+async def test_the_access_control_metrics_are_unknown_when_the_flags_are_missing(sim):
+    sim.devices_missing = {"acl_on_guest"}
+    client = client_for(sim)
+    await client.async_get_state()
+    await client.async_get_wireless_clients(("2.4GHz", "5GHz"))
+    assert client.metrics["access_control"] == {"main": True, "guest": None}
