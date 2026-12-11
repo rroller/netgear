@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 
 from .client import NetgearAuthenticationError
+from .client_eax15 import NetgearEax15Client
 from .client_wac104 import NetgearWac104Client
 from .client_wax220 import NetgearWax220Client, NetgearSessionBusyError
 from .client_wax214 import NetgearWax214Client, NetgearWax214V2Client
@@ -355,7 +356,7 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_DEVICE_TYPE, default=(user_input or {}).get(CONF_DEVICE_TYPE, self._discovered_family)):
-                        vol.In({"wax": "WAX / WAC5xx / WBE", "wac104": "WAC104 (HTTP)", "wax220": "WAX220 (experimental, HTTPS, read-only)", "wax214": "WAX214 original (experimental, HTTPS)", "wax214v2": "WAX214v2 (experimental, HTTPS, read-only)"}),
+                        vol.In({"wax": "WAX / WAC5xx / WBE", "wac104": "WAC104 (HTTP)", "wax220": "WAX220 (experimental, HTTPS, read-only)", "wax214": "WAX214 original (experimental, HTTPS)", "wax214v2": "WAX214v2 (experimental, HTTPS, read-only)", "eax15": "EAX15 extender (experimental, HTTP)"}),
                     vol.Required(CONF_USERNAME, default="admin"): str,
                     vol.Required(CONF_PASSWORD): str,
                     vol.Required(CONF_ADDRESS, default=(user_input or {}).get(CONF_ADDRESS, self._discovered_address or "")): str,
@@ -375,9 +376,9 @@ class NetgearFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         except (ValueError, TypeError):
             self._errors["base"] = "invalid_address"
             return None
-        session_kwargs = {"cookie_jar": aiohttp.DummyCookieJar()} if self._device_type in ("wax220", "wax214", "wax214v2") else {}
+        session_kwargs = {"cookie_jar": aiohttp.DummyCookieJar()} if self._device_type in ("wax220", "wax214", "wax214v2", "eax15") else {}
         session = async_create_clientsession(self.hass, verify_ssl=False, **session_kwargs)
-        client_class = {"wac104": NetgearWac104Client, "wax220": NetgearWax220Client, "wax214": NetgearWax214Client, "wax214v2": NetgearWax214V2Client}.get(self._device_type, NetgearWaxClient)
+        client_class = {"wac104": NetgearWac104Client, "wax220": NetgearWax220Client, "wax214": NetgearWax214Client, "wax214v2": NetgearWax214V2Client, "eax15": NetgearEax15Client}.get(self._device_type, NetgearWaxClient)
         client = client_class(username, password, address, port, session)
         stage = "login"
         try:
@@ -431,11 +432,18 @@ class NetgearOptionsFlowHandler(config_entries.OptionsFlow):
         errors = {}
         values = {**self.options, **(user_input or {})}
         client_class = {"wac104": NetgearWac104Client, "wax220": NetgearWax220Client,
-                        "wax214": NetgearWax214Client, "wax214v2": NetgearWax214V2Client}.get(
+                        "wax214": NetgearWax214Client, "wax214v2": NetgearWax214V2Client,
+                        "eax15": NetgearEax15Client}.get(
                             self.config_entry.data.get(CONF_DEVICE_TYPE, "wax"), NetgearWaxClient)
-        unsupported = {BINARY_SENSOR}
-        for platform, capability in ((BUTTON, "supports_reboot"), (UPDATE, "supports_firmware")):
-            if not getattr(client_class, capability):
+        unsupported = set()
+        platform_capabilities = (
+            (BINARY_SENSOR, ("supports_extender_metrics",)),
+            (BUTTON, ("supports_reboot",)),
+            (SWITCH, ("supports_ssid_control", "supports_led_control")),
+            (UPDATE, ("supports_firmware",)),
+        )
+        for platform, capabilities in platform_capabilities:
+            if not any(getattr(client_class, capability, False) for capability in capabilities):
                 unsupported.add(platform)
         if not (client_class.supports_ssid_control or getattr(client_class, "supports_led_control", False)):
             unsupported.add(SWITCH)

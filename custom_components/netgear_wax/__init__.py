@@ -17,7 +17,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady, ConfigEntryAuthFailed
 from aiohttp import DummyCookieJar
 from homeassistant.helpers.aiohttp_client import async_get_clientsession, async_create_clientsession
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, issue_registry as ir
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -25,10 +25,13 @@ from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 
 from .client import NetgearClient, NetgearAuthenticationError, Stat, WirelessClient
 from .client_names import normalize_mac, useful_name
+from .client_eax15 import NetgearEax15Client
 from .client_wac104 import NetgearWac104Client
 from .client_wax220 import NetgearWax220Client
 from .client_wax214 import NetgearWax214Client, NetgearWax214V2Client
 from .client_wax import NetgearWaxClient, DeviceState, Ssid
+from .client_wax220 import NetgearSessionBusyError
+from .repairs import session_issue_id
 from .services import async_register_services
 
 from .const import (
@@ -199,13 +202,13 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
         """Initialize"""
         # TODO: Support multiple clients here
         self._device_type = device_type
-        client_class = {"wac104": NetgearWac104Client, "wax220": NetgearWax220Client, "wax214": NetgearWax214Client, "wax214v2": NetgearWax214V2Client}.get(device_type, NetgearWaxClient)
+        client_class = {"wac104": NetgearWac104Client, "wax220": NetgearWax220Client, "wax214": NetgearWax214Client, "wax214v2": NetgearWax214V2Client, "eax15": NetgearEax15Client}.get(device_type, NetgearWaxClient)
         # CGI/LuCI clients manage exact cookie values themselves. A shared jar
         # would quote JWTs again and could mix sessions for APs on one hostname.
         session = (async_create_clientsession(hass, verify_ssl=False, auto_cleanup=False, cookie_jar=DummyCookieJar())
-                   if device_type in ("wax220", "wax214", "wax214v2")
+                   if device_type in ("wax220", "wax214", "wax214v2", "eax15")
                    else async_get_clientsession(hass, verify_ssl=False))
-        self._owned_session = session if device_type in ("wax220", "wax214", "wax214v2") else None
+        self._owned_session = session if device_type in ("wax220", "wax214", "wax214v2", "eax15") else None
         self.client: NetgearClient = client_class(username, password, address, port, session)
         options = options or {}
         self._update_lock = asyncio.Lock()
@@ -313,13 +316,34 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
         """Serialize refreshes because the AP has a limited API session."""
         async with self._update_lock:
             try:
-                return await self._async_fetch_data()
+                data = await self._async_fetch_data()
             except NetgearAuthenticationError as exception:
                 self._async_publish_presence(False)
                 raise ConfigEntryAuthFailed("Access point rejected authentication") from exception
-            except Exception:
+            except Exception as exception:
+                self._async_note_session_busy(exception)
                 self._async_publish_presence(False)
                 raise
+            self._async_note_session_busy(None)
+            return data
+
+    @callback
+    def _async_note_session_busy(self, exception):
+        """Offer to take the session over while another administrator blocks the login; clear it otherwise."""
+        busy = False
+        while exception is not None and not busy:
+            busy = isinstance(exception, NetgearSessionBusyError)
+            exception = exception.__cause__ or exception.__context__
+        issue = session_issue_id(self._entry_id)
+        if not (busy and getattr(self.client, "supports_session_takeover", False)):
+            ir.async_delete_issue(self.hass, DOMAIN, issue)
+            return
+        entry = self.hass.config_entries.async_get_entry(self._entry_id)
+        ir.async_create_issue(
+            self.hass, DOMAIN, issue, is_fixable=True, is_persistent=False, severity=ir.IssueSeverity.WARNING,
+            translation_key="session_busy", data={"entry_id": self._entry_id, "kind": "session"},
+            translation_placeholders={"name": getattr(entry, "title", None) or "the access point"},
+        )
 
     async def _async_fetch_data(self) -> DeviceState:
         """Refresh status and independently scheduled optional data."""
@@ -601,6 +625,7 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Handle removal of an entry."""
+    ir.async_delete_issue(hass, DOMAIN, session_issue_id(entry.entry_id))
     pending = hass.data[DOMAIN].get(DATA_PENDING_SETUP, {}).get(entry.entry_id)
     if pending is not None:
         # Setup never finished: stop the first refresh and release the login.
@@ -626,3 +651,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Reload config entry."""
     await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """A removed access point leaves no Repairs issue behind (an entry that never finished setup is not unloaded)."""
+    ir.async_delete_issue(hass, DOMAIN, session_issue_id(entry.entry_id))

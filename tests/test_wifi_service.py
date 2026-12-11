@@ -181,7 +181,7 @@ def test_the_wax214_advertises_the_capability_and_the_v2_does_not():
     assert getattr(NetgearWax214V2Client, "supports_wifi_changes", False) is False
 
 
-def test_all_three_services_are_registered_and_described_in_yaml_and_translations():
+def test_every_service_is_registered_and_described_in_yaml_and_translations():
     import json
     import pathlib
     import yaml
@@ -191,7 +191,8 @@ def test_all_three_services_are_registered_and_described_in_yaml_and_translation
     base = pathlib.Path(services.__file__).parent
     in_yaml = set(yaml.safe_load((base / "services.yaml").read_text()))
     in_translations = set(json.loads((base / "translations/en.json").read_text())["services"])
-    assert registered == in_yaml == in_translations == {"set_wifi", "discard_pending_changes", "activate_saved_changes"}
+    assert registered == in_yaml == in_translations == {"set_wifi", "discard_pending_changes", "activate_saved_changes",
+                                                         "set_client_access", "set_guest_wifi"}
 
 
 async def test_foreign_changes_arriving_during_staging_are_not_discarded():
@@ -206,13 +207,16 @@ async def test_foreign_changes_arriving_during_staging_are_not_discarded():
 @pytest.mark.parametrize("service_name,data", [
     ("set_wifi", {"profile": 1, "name": "Guest"}),
     ("discard_pending_changes", {}), ("activate_saved_changes", {}),
+    ("set_client_access", {"mac_address": "aa:bb:cc:dd:ee:ff", "blocked": True}),
+    ("set_guest_wifi", {"band": "5GHz", "name": "Visitors"}),
 ])
 @pytest.mark.parametrize("admin", [False, True, None])
 async def test_service_registration_enforces_admin_permissions(service_name, data, admin):
     from homeassistant.core import HomeAssistant, Context
     from homeassistant.exceptions import Unauthorized
-    client = SimpleNamespace(supports_wifi_changes=True, async_change_wifi=AsyncMock(),
-                             async_discard_changes=AsyncMock(), async_activate_commit=AsyncMock())
+    client = SimpleNamespace(supports_wifi_changes=True, supports_client_access=True, supports_guest_control=True,
+                             async_change_wifi=AsyncMock(), async_discard_changes=AsyncMock(), async_activate_commit=AsyncMock(),
+                             async_set_client_blocked=AsyncMock(), async_set_guest_wifi=AsyncMock())
     fake, _, registry = make_hass(client)
     hass = HomeAssistant("/tmp")
     hass.data[DOMAIN] = fake.data[DOMAIN]
@@ -226,5 +230,5 @@ async def test_service_registration_enforces_admin_permissions(service_name, dat
         else:
             await hass.services.async_call(DOMAIN, service_name, {"device_id": "device-1", **data},
                                            blocking=True, context=Context(user_id="admin" if admin else None))
-    assert sum(m.await_count for m in (client.async_change_wifi, client.async_discard_changes,
-                                       client.async_activate_commit)) == (0 if admin is False else 1)
+    assert sum(m.await_count for m in (client.async_change_wifi, client.async_discard_changes, client.async_activate_commit,
+                                       client.async_set_client_blocked, client.async_set_guest_wifi)) == (0 if admin is False else 1)

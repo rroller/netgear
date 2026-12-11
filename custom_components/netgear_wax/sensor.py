@@ -4,7 +4,7 @@ from typing import List
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.core import HomeAssistant
-from homeassistant.const import PERCENTAGE, UnitOfInformation, UnitOfTime, EntityCategory
+from homeassistant.const import PERCENTAGE, UnitOfDataRate, UnitOfInformation, UnitOfTime, EntityCategory
 from custom_components.netgear_wax import NetgearDataUpdateCoordinator
 
 from .const import (
@@ -22,14 +22,19 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
         NetgearTotalDevicesSensor(coordinator, entry, "Connected Clients"),
         NetgearAddressSensor(coordinator, entry, "IP"),
         NetgearMacSensor(coordinator, entry, "MAC"),
-        NetgearUptimeSensor(coordinator, entry, "Uptime"),
     ]
+    # Devices that cannot report uptime would only get a permanently unknown sensor.
+    if getattr(coordinator.client, "supports_uptime", True):
+        sensors.append(NetgearUptimeSensor(coordinator, entry, "Uptime"))
 
     if coordinator.client.supports_firmware:
         sensors.insert(0, NetgearUpdateSensor(coordinator, entry, "Update"))
 
     if getattr(coordinator.client, "supports_metrics", False):
         sensors.extend(_metric_sensors(coordinator, entry))
+
+    if getattr(coordinator.client, "supports_extender_metrics", False):
+        sensors.extend(_extender_sensors(coordinator, entry))
 
     stats = coordinator.get_stats()
     if stats is not None:
@@ -79,6 +84,28 @@ def _metric_sensors(coordinator, entry) -> List[SensorEntity]:
         ])
     sensors.extend(_traffic_sensors(coordinator, entry))
     sensors.extend(_network_sensors(coordinator, entry))
+    return sensors
+
+
+def _extender_sensors(coordinator, entry) -> List[SensorEntity]:
+    """Per-band uplink and client readings of a range extender."""
+    radio = lambda band, key: (lambda m: (m.get("radios", {}).get(band) or {}).get(key))
+    sensors: List[SensorEntity] = []
+    for band in ("2.4GHz", "5GHz"):
+        sensors.extend([
+            NetgearExtenderSensor(coordinator, entry, f"{band} uplink rate", radio(band, "uplink_rate"),
+                                  unit=UnitOfDataRate.MEGABITS_PER_SECOND, device_class=SensorDeviceClass.DATA_RATE,
+                                  icon="mdi:speedometer", precision=0),
+            NetgearExtenderSensor(coordinator, entry, f"{band} uplink channel", radio(band, "uplink_channel"),
+                                  state_class=None, icon="mdi:wifi-cog"),
+            NetgearExtenderSensor(coordinator, entry, f"{band} clients", radio(band, "clients"), icon="mdi:devices"),
+            NetgearExtenderSensor(coordinator, entry, f"{band} network name", radio(band, "ssid"),
+                                  state_class=None, icon="mdi:wifi"),
+            NetgearExtenderSensor(coordinator, entry, f"{band} guest network name", radio(band, "guest_ssid"),
+                                  state_class=None, icon="mdi:wifi-star"),
+            NetgearExtenderSensor(coordinator, entry, f"{band} security", radio(band, "security"),
+                                  state_class=None, icon="mdi:wifi-lock"),
+        ])
     return sensors
 
 
@@ -336,6 +363,12 @@ class NetgearMetricSensor(NetgearSensor):
             return self._getter(metrics)
         except (KeyError, TypeError, AttributeError):
             return None
+
+
+class NetgearExtenderSensor(NetgearMetricSensor):
+    """Extra extender readings; like every new entity they are off until the user enables them."""
+
+    _attr_entity_registry_enabled_default = False
 
 
 class NetgearClientSignalSensor(NetgearSensor):
