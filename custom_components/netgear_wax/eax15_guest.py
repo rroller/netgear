@@ -146,6 +146,12 @@ def build_post(values, band, enable=None, ssid=None, password=None, reserved=())
         for changed in changed_slots:
             state[changed]["password"] = password
     confmode, sta_5g = values.get("confMode", ""), values.get("sta_5g", "")
+    # In this layout the second 5 GHz slot's name replaces the first's just before saving, so a change to the
+    # first slot would be lost or only half made. Which slot the radio then uses has not been seen on hardware.
+    if (sta_5g == "1" and confmode == "2" and BAND_SLOTS["5GHz"] in changed_slots
+            and (enable is not None or ssid is not None or password is not None)):
+        raise GuestFormError("The 5 GHz guest network cannot be changed safely in this extender's current Wi-Fi "
+                             "layout; use the extender's web page")
     # The stock page mirrors the SSID between its two 5 GHz slots before saving.
     if sta_5g == "2" and confmode == "2":
         state["5g2"]["ssid"] = state["5g"]["ssid"]
