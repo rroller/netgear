@@ -1,6 +1,6 @@
 """EAX15 (AX1800 WiFi mesh extender) management adapter.
 
-The extender serves a small HTTP-only UI.  Sign-in is a form POST with a
+The extender serves a small web UI over HTTP (port 80) and HTTPS (port 443).  Sign-in is a form POST with a
 base64-encoded user name and password; data is read from JSON endpoints that
 the stock pages use themselves (``refresh_status.aspx``, ``refresh_dev.aspx``).
 Settings are changed only by re-posting the stock pages' own forms (LED, guest network, access control,
@@ -23,7 +23,7 @@ from .client import DeviceState, NetgearAuthenticationError, NetgearClient, Wire
 from .client_names import normalize_mac
 from .client_wax220 import NetgearSessionBusyError
 from .eax15_access import AccessFormError, build_post as build_access_post, build_toggle_post, is_blocked
-from .eax15_guest import BAND_SLOTS, SLOTS, GuestFormError, build_post, guest_enabled, parse_page
+from .eax15_guest import BAND_SLOTS, BOTH_BANDS, SLOTS, GuestFormError, build_post, guest_enabled, parse_page
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -47,6 +47,12 @@ class _SessionExpired(Exception):
 def _text(value):
     """Names and SSIDs arrive HTML-escaped (``&#45;``)."""
     return unescape(value).strip() if isinstance(value, str) else ""
+
+
+def _dbm(value):
+    """Parse the extender's "-47dbm" signal text; None when it is missing or not a real reading."""
+    match = re.fullmatch(r"\s*(-\d+)\s*(?:dbm)?\s*", str(value), re.IGNORECASE)
+    return int(match.group(1)) if match else None
 
 
 def _number(value):
@@ -136,7 +142,8 @@ class NetgearEax15Client(NetgearClient):
     def __init__(self, username, password, address, port, session):
         self._username = username
         self._password = password
-        self._base_url = URL.build(scheme="http", host=address, port=int(port))
+        # The extender serves the same pages on port 80 (HTTP) and port 443 (HTTPS, self-signed certificate).
+        self._base_url = URL.build(scheme="https" if int(port) == 443 else "http", host=address, port=int(port))
         self._session = session
         self._cookies = {}
         self._logged_in = False
@@ -323,6 +330,7 @@ class NetgearEax15Client(NetgearClient):
 
     def _parse_clients(self, result):
         clients = {}
+        signals = {}
         for key, guest in (("wifi", False), ("wifi_guest", True)):
             stations = result.get(key)
             if not isinstance(stations, list):
@@ -348,7 +356,9 @@ class NetgearEax15Client(NetgearClient):
                     hostname=_known(station.get("name")), ssid=ssid, radio=radio,
                     operating_system=_known(station.get("deviceModel")), mode="guest" if guest else "",
                 )
+                signals[mac] = {"band": _BANDS[radio], "ssid": ssid, "rssi": _dbm(station.get("signal"))}
         self._client_count = len(clients)
+        self.metrics["clients"] = signals
         self.metrics["access_control"] = {
             "main": _flag(result.get("acl_on"), "1", "0"),
             "guest": _flag(result.get("acl_on_guest"), "1", "0"),
@@ -434,19 +444,32 @@ class NetgearEax15Client(NetgearClient):
         await self._authenticated_read(lambda: self._write_guest(band, bool(on)))
 
     async def async_set_guest_wifi(self, band, ssid=None, password=None):
-        """Change one band's guest network name and/or passphrase; connected guests have to rejoin."""
+        """Change a guest network's name and/or passphrase on one band, or on both ("both") in a single apply.
+
+        Connected guests have to rejoin.
+        """
         if ssid is None and password is None:
             raise ValueError("Give a new guest name, a new passphrase, or both")
         await self._authenticated_read(lambda: self._write_guest(band, None, ssid, password))
 
+    @staticmethod
+    def _bands(band):
+        return tuple(BAND_SLOTS) if band == BOTH_BANDS else (band,)
+
     async def _write_guest(self, band, on, ssid=None, password=None):
         try:
             action, values = parse_page(await self._request("/guestNetwork.htm"))
-            names = SLOTS[BAND_SLOTS[band]]["vars"] if band in BAND_SLOTS else {}
-            current = {"ssid": values.get(names.get("ssid", ""), None), "password": values.get(names.get("password", ""), None)}
-            if ((on is None or guest_enabled(values)[band] == on) and (ssid is None or current["ssid"] == ssid)
-                    and (password is None or current["password"] == password)):
-                return  # already as requested: nothing to write
+            bands = self._bands(band)
+            if all(b in BAND_SLOTS for b in bands):
+                enabled = guest_enabled(values)
+
+                def as_requested(b):
+                    names = SLOTS[BAND_SLOTS[b]]["vars"]
+                    return ((on is None or enabled[b] == on) and (ssid is None or values.get(names["ssid"]) == ssid)
+                            and (password is None or values.get(names["password"]) == password))
+
+                if all(as_requested(b) for b in bands):
+                    return  # already as requested: nothing to write
             pairs = build_post(values, band, on, ssid, password,
                                reserved=[name for name, _ in self._ssids.values() if name])
         except GuestFormError as error:
@@ -470,14 +493,18 @@ class NetgearEax15Client(NetgearClient):
 
     async def _guest_confirmed(self, band, on, ssid, password):
         await self._read_status()
-        if on is not None and self.metrics["radios"][band]["guest_enabled"] != on:
+        bands = self._bands(band)
+        if on is not None and any(self.metrics["radios"][b]["guest_enabled"] != on for b in bands):
             return False
         if ssid is None and password is None:
             return True
         _, values = parse_page(await self._request("/guestNetwork.htm"))
-        names = SLOTS[BAND_SLOTS[band]]["vars"]
-        return ((ssid is None or values.get(names["ssid"]) == ssid)
-                and (password is None or values.get(names["password"]) == password))
+        for b in bands:
+            names = SLOTS[BAND_SLOTS[b]]["vars"]
+            if ((ssid is not None and values.get(names["ssid"]) != ssid)
+                    or (password is not None and values.get(names["password"]) != password)):
+                return False
+        return True
 
     async def async_set_client_blocked(self, mac, blocked, network="main"):
         """Put one client on, or take it off, the extender's block list. Access control itself is never changed."""

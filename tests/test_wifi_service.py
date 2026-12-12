@@ -109,7 +109,10 @@ def make_hass(client):
     coordinator = SimpleNamespace(client=client, _update_lock=asyncio.Lock(), async_request_refresh=AsyncMock())
     hass = SimpleNamespace(data={DOMAIN: {"entry-1": coordinator}})
     registry = Mock()
-    registry.async_get.side_effect = lambda device_id: SimpleNamespace(config_entries={"entry-1"}) if device_id == "device-1" else None
+    device = SimpleNamespace(id="device-1")
+    registry.async_get.side_effect = lambda device_id: device if device_id == "device-1" else None
+    registry.devices = registry._devices = SimpleNamespace(  # the attribute name differs between HA versions
+        get_devices_for_config_entry_id=lambda entry_id: [device] if entry_id == "entry-1" else [])
     return hass, coordinator, registry
 
 

@@ -106,6 +106,7 @@ def _extender_sensors(coordinator, entry) -> List[SensorEntity]:
             NetgearExtenderSensor(coordinator, entry, f"{band} security", radio(band, "security"),
                                   state_class=None, icon="mdi:wifi-lock"),
         ])
+    sensors.append(NetgearExtenderClientSignalSensor(coordinator, entry, "Client signal"))
     return sensors
 
 
@@ -408,6 +409,12 @@ class NetgearClientSignalSensor(NetgearSensor):
             "weakest_client": (names.get(weakest) or weakest) if weakest else None,
             "clients": {mac: {**c, "hostname": names.get(mac, "")} for mac, c in clients.items()},
         }
+
+
+class NetgearExtenderClientSignalSensor(NetgearClientSignalSensor):
+    """The same client signal reading for a range extender, off until enabled like its other extra readings."""
+
+    _attr_entity_registry_enabled_default = False
 
 
 class NetgearUptimeSensor(NetgearSensor):

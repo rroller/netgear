@@ -101,7 +101,7 @@ def build_toggle_post(devices, network, on):
     """The save that switches access control of one network on or off, or None when it already is.
 
     The list is re-sent exactly as the extender reports it, so no client is added or removed. The flag name
-    follows the stock page's own toggle handler; it has not been captured from a real switch-over.
+    follows the stock page's own toggle handler; switching it on and off worked on a real EAX15 (V1.0.3.36).
     """
     if network not in NETWORKS:
         raise AccessFormError("Unknown network")

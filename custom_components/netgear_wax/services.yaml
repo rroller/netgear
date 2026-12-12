@@ -43,6 +43,7 @@ set_guest_wifi:
           options:
           - 2.4GHz
           - 5GHz
+          - both
     name:
       example: Guest
       selector:

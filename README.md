@@ -393,8 +393,11 @@ tokens and unredacted browser captures.
 
 ### Experimental EAX15 extender support
 
-Select **Enter manually → EAX15 extender (experimental, HTTP)** and enter the
-extender's administrator password and HTTP port (normally **80**). The adapter
+Select **Enter manually → EAX15 extender (experimental, HTTP port 80 or HTTPS
+port 443)** and enter the extender's administrator password and port: **80** for
+plain HTTP, or **443** for HTTPS (the extender's certificate is self-signed and
+is not verified). Prefer 443: over plain HTTP the sign-in password is only
+base64-encoded on the network. The adapter
 follows the extender's own web pages, as inspected on an EAX15 running
 **V1.0.3.36**, and has been tried on that one unit only. Other firmware may
 differ. Firmware checks and installation are not offered.
@@ -411,6 +414,8 @@ Read-only entities (new ones are **disabled by default**; enable what you want):
 - Per band (2.4 GHz and 5 GHz): uplink rate and channel, uplink connected,
   network name, guest network name, security, broadcasting, guest network on,
   and client count.
+- Client signal: the average signal of the connected clients in dBm, with each
+  client's own reading in the `clients` attribute (not recorded in history).
 - Connected clients, with the usual presence tracking.
 - Whether access control is on, for the main and the guest network.
 
@@ -431,7 +436,9 @@ Controls, all **disabled by default**:
 
 Change a guest network's name and/or passphrase with the
 `netgear_wax.set_guest_wifi` service (target the extender device, then give
-`band` and `name`, `password` or both). The whole guest form is re-saved with
+`band` and `name`, `password` or both). `band` is `2.4GHz`, `5GHz` or `both`;
+`both` gives the two guest networks the same name and passphrase in a single
+change (the extender does not itself move devices between bands). The whole guest form is re-saved with
 only those values replaced, and the result is confirmed by re-reading the
 extender's guest page. Names must be 1 to 32 and passphrases 8 to 63 printable
 ASCII characters, without backslash, quote, backtick or angle brackets, and a

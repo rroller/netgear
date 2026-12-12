@@ -67,10 +67,23 @@ SLOTS = {
 }
 # Which slot each band's guest switch drives; the extender has one 5 GHz radio.
 BAND_SLOTS = {"2.4GHz": "24", "5GHz": "5g"}
+# One request that changes both bands' guest networks together (a single apply for the extender).
+BOTH_BANDS = "both"
+
+
 
 
 class GuestFormError(ValueError):
     """The page is not in a state this module can safely re-save."""
+
+
+def slots_for(band):
+    """The form slots a change of ``band`` (one band, or both) applies to."""
+    if band == BOTH_BANDS:
+        return list(BAND_SLOTS.values())
+    if band in BAND_SLOTS:
+        return [BAND_SLOTS[band]]
+    raise GuestFormError("Unknown EAX15 band")
 
 
 def parse_page(document):
@@ -114,31 +127,39 @@ def _check_new_text(ssid, password):
 
 
 def build_post(values, band, enable=None, ssid=None, password=None, reserved=()):
-    """The (name, value) pairs the stock page would post after changing one band's guest network.
+    """The (name, value) pairs the stock page would post after changing one band's guest network (or both).
 
-    ``enable`` switches it on or off (None keeps it), ``ssid`` and ``password`` replace its name and passphrase.
-    ``reserved`` lists extra main-network names the new guest name must differ from.
+    ``band`` is "2.4GHz", "5GHz" or "both". ``enable`` switches it on or off (None keeps it), ``ssid`` and
+    ``password`` replace its name and passphrase. ``reserved`` lists extra main-network names the new guest name
+    must differ from.
     """
-    if band not in BAND_SLOTS:
-        raise GuestFormError("Unknown EAX15 band")
+    changed_slots = slots_for(band)
     _check_new_text(ssid, password)
-    changed = BAND_SLOTS[band]
     state = {slot: _slot_state(values, slot) for slot in SLOTS}
     if ssid is not None:
         taken = {values.get(name) for name in _MAIN_NAME_VARS} | set(reserved)
         if ssid in taken:
             raise GuestFormError("The guest name must differ from the main network names")
-        state[changed]["ssid"] = ssid
+        for changed in changed_slots:
+            state[changed]["ssid"] = ssid
     if password is not None:
-        state[changed]["password"] = password
+        for changed in changed_slots:
+            state[changed]["password"] = password
     confmode, sta_5g = values.get("confMode", ""), values.get("sta_5g", "")
+    # In this layout the second 5 GHz slot's name replaces the first's just before saving, so a change to the
+    # first slot would be lost or only half made. Which slot the radio then uses has not been seen on hardware.
+    if (sta_5g == "1" and confmode == "2" and BAND_SLOTS["5GHz"] in changed_slots
+            and (enable is not None or ssid is not None or password is not None)):
+        raise GuestFormError("The 5 GHz guest network cannot be changed safely in this extender's current Wi-Fi "
+                             "layout; use the extender's web page")
     # The stock page mirrors the SSID between its two 5 GHz slots before saving.
     if sta_5g == "2" and confmode == "2":
         state["5g2"]["ssid"] = state["5g"]["ssid"]
     elif sta_5g == "1" and confmode == "2":
         state["5g"]["ssid"] = state["5g2"]["ssid"]
     if enable is not None:
-        state[changed]["ap"] = "1" if enable else "0"
+        for changed in changed_slots:
+            state[changed]["ap"] = "1" if enable else "0"
 
     for slot, current in state.items():
         used = current["sec"] != "" or current["ap"] == "1" or slot != "5g2"
@@ -149,10 +170,12 @@ def build_post(values, band, enable=None, ssid=None, password=None, reserved=())
             raise GuestFormError("Unknown guest security type")
         if used and any(_FORBIDDEN.search(current[key] or "") for key in ("ssid", "password")):
             raise GuestFormError("Guest name or passphrase contains a character that is not re-saved safely")
-    if (enable or ssid is not None or password is not None) and state[changed]["sec"] not in _SECURE:
-        raise GuestFormError("Refusing to change or switch on a guest network without WPA2/WPA3 security")
-    if (enable or ssid is not None or password is not None) and not state[changed]["password"]:
-        raise GuestFormError("Refusing to change or switch on a guest network without a passphrase")
+    if enable or ssid is not None or password is not None:
+        for changed in changed_slots:
+            if state[changed]["sec"] not in _SECURE:
+                raise GuestFormError("Refusing to change or switch on a guest network without WPA2/WPA3 security")
+            if not state[changed]["password"]:
+                raise GuestFormError("Refusing to change or switch on a guest network without a passphrase")
 
     pairs = [("submit_flag", "guest_network")]
     visible = []

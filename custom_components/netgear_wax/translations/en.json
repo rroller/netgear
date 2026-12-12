@@ -143,7 +143,7 @@
     },
     "set_guest_wifi": {
       "name": "Change guest Wi-Fi name or passphrase",
-      "description": "Changes the name and/or passphrase of one band's guest network on an extender. Guests connected to that band have to rejoin. The guest name must differ from the main network names.",
+      "description": "Changes the name and/or passphrase of the guest network of one band, or of both bands in a single change, on an extender. Guests connected to the changed band have to rejoin. The guest name must differ from the main network names.",
       "fields": {
         "device_id": {
           "name": "Device",
@@ -151,7 +151,7 @@
         },
         "band": {
           "name": "Band",
-          "description": "The band whose guest network is changed."
+          "description": "The band whose guest network is changed. Choose both to give the 2.4 GHz and 5 GHz guest networks the same name and passphrase in one change; the extender does not move devices between bands for you."
         },
         "name": {
           "name": "Guest network name",

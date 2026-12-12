@@ -242,3 +242,35 @@ async def test_missing_status_fields_are_unknown_not_off(sim):
     await client._authenticated_read(client._read_status)
     radio = client.metrics["radios"]["5GHz"]
     assert radio["guest_enabled"] is None and radio["broadcasting"] is None and radio["uplink_connected"] is None
+
+
+async def test_both_guest_bands_change_in_one_post_and_one_apply(sim):
+    client = client_for(sim)
+    with sleep_advancing(sim):
+        await client.async_get_state()
+        await client.async_set_guest_wifi("both", "OneGuest", "shared-pass-123")
+        assert len(sim.guest_posts) == 1  # one request, so the extender applies once
+        assert sim.guest["24"]["ssid"] == sim.guest["5g"]["ssid"] == "OneGuest"
+        assert sim.guest["24"]["password"] == sim.guest["5g"]["password"] == "shared-pass-123"
+        assert sim.guest["24"]["ap"] is False and sim.guest["5g"]["ap"] is False  # on/off untouched
+        await client.async_set_guest_wifi("both", "OneGuest", "shared-pass-123")
+    assert len(sim.guest_posts) == 1  # already as requested: nothing written
+
+
+async def test_both_bands_change_only_what_differs_and_confirm_both(sim):
+    sim.guest["5g"]["ssid"] = "OneGuest"  # the 5 GHz band already has the new name
+    client = client_for(sim)
+    with sleep_advancing(sim):
+        await client.async_get_state()
+        await client.async_set_guest_wifi("both", "OneGuest")
+    assert len(sim.guest_posts) == 1 and sim.guest["24"]["ssid"] == "OneGuest"
+
+
+async def test_both_bands_are_refused_without_writing_when_one_band_is_open(sim):
+    sim.guest["5g"]["sec"] = "1"
+    client = client_for(sim)
+    with sleep_advancing(sim):
+        await client.async_get_state()
+        with pytest.raises(ValueError, match="WPA2/WPA3"):
+            await client.async_set_guest_wifi("both", "OneGuest", "shared-pass-123")
+    assert sim.guest_posts == []
