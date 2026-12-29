@@ -16,7 +16,14 @@ from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
 from .client import NetgearAuthenticationError
 from .client_eax15 import NetgearEax15Client
-from .const import CONF_ADDRESS, CONF_DEVICE_TYPE, CONF_PASSWORD, CONF_PORT, CONF_USERNAME, DOMAIN
+from .const import (
+    CONF_ADDRESS,
+    CONF_DEVICE_TYPE,
+    CONF_PASSWORD,
+    CONF_PORT,
+    CONF_USERNAME,
+    DOMAIN,
+)
 
 # RuntimeError: a connection whose network session was closed under it ("Session is closed").
 READ_ERRORS = (aiohttp.ClientError, ValueError, TimeoutError, RuntimeError)
@@ -44,7 +51,8 @@ class SessionBusyRepairFlow(RepairsFlow):
 
     def _coordinator(self):
         """The connection of an entry that is set up. An entry that waits to be set up again has none that can be trusted:
-        whatever a failed attempt left behind may be closed, so such an entry is handled with a one-off connection."""
+        whatever a failed attempt left behind may be closed, so such an entry is handled with a one-off connection.
+        """
         entry = self.hass.config_entries.async_get_entry(self._entry_id)
         if entry is None or entry.state is not ConfigEntryState.LOADED:
             return None
@@ -73,19 +81,29 @@ class SessionBusyRepairFlow(RepairsFlow):
         elif not getattr(coordinator.client, "supports_session_takeover", False):
             return self.async_abort(reason="not_available")
         if user_input is None:
-            return self.async_show_form(step_id="confirm", data_schema=vol.Schema({}),
-                                        description_placeholders={"name": self._name()})
+            return self.async_show_form(
+                step_id="confirm",
+                data_schema=vol.Schema({}),
+                description_placeholders={"name": self._name()},
+            )
         if coordinator is None:
             return await self._take_over_waiting_entry(self._entry())
         try:
             async with coordinator._update_lock:
                 await coordinator.client.async_take_over()
         except READ_ERRORS as error:
-            return self.async_abort(reason="takeover_failed", description_placeholders={"error": str(error) or "no answer"})
+            return self.async_abort(
+                reason="takeover_failed",
+                description_placeholders={"error": str(error) or "no answer"},
+            )
         await coordinator.async_refresh()  # clears the issue by itself when it works
         if not coordinator.last_update_success:
-            return self.async_abort(reason="takeover_failed",
-                                    description_placeholders={"error": "the access point did not answer after the take-over"})
+            return self.async_abort(
+                reason="takeover_failed",
+                description_placeholders={
+                    "error": "the access point did not answer after the take-over"
+                },
+            )
         return self.async_create_entry(data={})
 
     async def _take_over_waiting_entry(self, entry):
@@ -94,15 +112,25 @@ class SessionBusyRepairFlow(RepairsFlow):
         The extender has one administrator session, so the session taken here is given up at once; the entry then
         logs in by itself like any other start.
         """
-        session = async_create_clientsession(self.hass, verify_ssl=False, auto_cleanup=False, cookie_jar=DummyCookieJar())
-        client = NetgearEax15Client(entry.data.get(CONF_USERNAME), entry.data.get(CONF_PASSWORD),
-                                    entry.data.get(CONF_ADDRESS), int(entry.data.get(CONF_PORT)), session)
+        session = async_create_clientsession(
+            self.hass, verify_ssl=False, auto_cleanup=False, cookie_jar=DummyCookieJar()
+        )
+        client = NetgearEax15Client(
+            entry.data.get(CONF_USERNAME),
+            entry.data.get(CONF_PASSWORD),
+            entry.data.get(CONF_ADDRESS),
+            int(entry.data.get(CONF_PORT)),
+            session,
+        )
         try:
             async with asyncio.timeout(60):
                 await client.async_take_over()
                 await client.async_logout()
         except (*READ_ERRORS, NetgearAuthenticationError) as error:
-            return self.async_abort(reason="takeover_failed", description_placeholders={"error": str(error) or "no answer"})
+            return self.async_abort(
+                reason="takeover_failed",
+                description_placeholders={"error": str(error) or "no answer"},
+            )
         finally:
             session.detach()
         self.hass.config_entries.async_schedule_reload(self._entry_id)

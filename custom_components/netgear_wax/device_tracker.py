@@ -16,7 +16,11 @@ async def async_setup_entry(hass, entry, async_add_entities):
     manager = async_get_presence(hass)
     entities = []
     for mac in sorted(macs):
-        if manager.claim(mac, entry.entry_id, entry.options.get(CONF_DISCONNECT_GRACE, DEFAULT_DISCONNECT_GRACE)):
+        if manager.claim(
+            mac,
+            entry.entry_id,
+            entry.options.get(CONF_DISCONNECT_GRACE, DEFAULT_DISCONNECT_GRACE),
+        ):
             entities.append(NetgearClientTracker(manager, mac, entry.entry_id))
             entry.async_on_unload(lambda mac=mac: manager.release(mac, entry.entry_id))
     async_add_entities(entities)
@@ -41,7 +45,9 @@ class NetgearClientTracker(ScannerEntity, RestoreEntity):
     @property
     def name(self):
         client = self._presence.client
-        return (useful_name(client.hostname, self.mac_address) if client else "") or self.mac_address
+        return (
+            useful_name(client.hostname, self.mac_address) if client else ""
+        ) or self.mac_address
 
     @property
     def entity_registry_enabled_default(self):
@@ -81,9 +87,20 @@ class NetgearClientTracker(ScannerEntity, RestoreEntity):
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
         restored = await self.async_get_last_state()
-        if restored and (restored.state == STATE_HOME or restored.attributes.get("last_known_connected") is True) and not self._presence.connected:
+        if (
+            restored
+            and (
+                restored.state == STATE_HOME
+                or restored.attributes.get("last_known_connected") is True
+            )
+            and not self._presence.connected
+        ):
             self._presence.connected = True
-            self._presence.last_seen = self._presence.last_seen or restored.attributes.get("last_seen")
+            self._presence.last_seen = (
+                self._presence.last_seen or restored.attributes.get("last_seen")
+            )
             self._manager.refresh()
         self._presence.callbacks.add(self.async_write_ha_state)
-        self.async_on_remove(lambda: self._presence.callbacks.discard(self.async_write_ha_state))
+        self.async_on_remove(
+            lambda: self._presence.callbacks.discard(self.async_write_ha_state)
+        )

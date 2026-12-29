@@ -1,4 +1,5 @@
 """Parse WAC104 CGI forms without executing JavaScript or changing defaults."""
+
 from html.parser import HTMLParser
 
 
@@ -15,13 +16,25 @@ class Forms(HTMLParser):
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         if tag == "form":
-            self._form = {"action": attrs.get("action", ""), "fields": {}, "controls": [], "closed": False}
+            self._form = {
+                "action": attrs.get("action", ""),
+                "fields": {},
+                "controls": [],
+                "closed": False,
+            }
             self.forms.append(self._form)
         elif self._form is not None:
             if tag == "input" and attrs.get("name"):
                 control = {**attrs, "type": attrs.get("type", "text").lower()}
                 self._form["controls"].append(control)
-                if control["type"] not in ("button", "submit", "reset", "file", "checkbox", "radio"):
+                if control["type"] not in (
+                    "button",
+                    "submit",
+                    "reset",
+                    "file",
+                    "checkbox",
+                    "radio",
+                ):
                     self._form["fields"][attrs["name"]] = attrs.get("value", "")
             elif tag == "select" and attrs.get("name"):
                 self._select = {**attrs, "type": "select", "options": []}
@@ -38,7 +51,11 @@ class Forms(HTMLParser):
 
     def select(self, required):
         """Select a complete form with required fields, without merging forms."""
-        matches = [form for form in self.forms if form["closed"] and required <= form["fields"].keys()]
+        matches = [
+            form
+            for form in self.forms
+            if form["closed"] and required <= form["fields"].keys()
+        ]
         if len(matches) != 1:
             raise ValueError("WAC104 control form is missing or ambiguous")
         form = matches[0]
@@ -52,11 +69,26 @@ class Forms(HTMLParser):
                 if hidden == "enable" or hidden is None and "checked" in control:
                     fields[name] = control.get("value", "on")
             elif kind == "radio":
-                if hidden == control.get("value") or hidden is None and "checked" in control:
+                if (
+                    hidden == control.get("value")
+                    or hidden is None
+                    and "checked" in control
+                ):
                     fields[name] = control.get("value", "on")
             elif kind == "select":
                 options = control["options"]
-                value = hidden if hidden is not None else next((option.get("value", "") for option in options if "selected" in option), options[0].get("value", "") if options else "")
+                value = (
+                    hidden
+                    if hidden is not None
+                    else next(
+                        (
+                            option.get("value", "")
+                            for option in options
+                            if "selected" in option
+                        ),
+                        options[0].get("value", "") if options else "",
+                    )
+                )
                 if not any(option.get("value", "") == value for option in options):
                     raise ValueError("WAC104 select state is unsupported")
                 fields[name] = value

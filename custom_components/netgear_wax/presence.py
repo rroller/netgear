@@ -51,7 +51,9 @@ class ClientPresence:
         self._source_owners = {}
         self._cancel_timer = None
         self._closed = False
-        self._stop_unsubscribe = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._stopped)
+        self._stop_unsubscribe = hass.bus.async_listen_once(
+            EVENT_HOMEASSISTANT_STOP, self._stopped
+        )
         self._unsubscribe = async_dispatcher_connect(
             hass, SIGNAL_CONFIG_ENTRY_CHANGED, self._entry_changed
         )
@@ -80,30 +82,51 @@ class ClientPresence:
     def update_source(self, coordinator, reliable):
         entry_id = coordinator._entry_id
         active = getattr(coordinator, "_presence_source_active", True)
-        if not active and self._source_owners.get(entry_id, coordinator) is not coordinator:
+        if (
+            not active
+            and self._source_owners.get(entry_id, coordinator) is not coordinator
+        ):
             return  # Late cleanup from an older coordinator must not erase a replacement.
         self._source_owners[entry_id] = coordinator
         previous = self._polling.get(entry_id)
         if previous and (previous[0] is not coordinator or not active):
             previous[1]()
             self._polling.pop(entry_id)
-        if (active and getattr(coordinator, "config_entry", None) is not None
-                and entry_id not in self._polling):
+        if (
+            active
+            and getattr(coordinator, "config_entry", None) is not None
+            and entry_id not in self._polling
+        ):
             # Keep the ordinary coordinator polling even when AP sensor entities
             # are disabled. HA's disable-polling preference remains respected.
-            self._polling[entry_id] = (coordinator, coordinator.async_add_listener(lambda: None))
+            self._polling[entry_id] = (
+                coordinator,
+                coordinator.async_add_listener(lambda: None),
+            )
         now = self._clock()
         updated = coordinator._clients_last_success
         # Two client cycles plus a status cycle/request allowance tolerates
         # scheduling jitter, but cached lists can never stay fresh indefinitely.
-        ttl = 2 * coordinator._clients_interval + coordinator.update_interval.total_seconds() + 30
+        ttl = (
+            2 * coordinator._clients_interval
+            + coordinator.update_interval.total_seconds()
+            + 30
+        )
         self.sources[coordinator._entry_id] = Source(
-            clients={normalize_mac(client.mac_address): client for client in coordinator.get_wireless_clients()},
+            clients={
+                normalize_mac(client.mac_address): client
+                for client in coordinator.get_wireless_clients()
+            },
             updated=updated if updated is not None else now,
             expires=(updated if updated is not None else now) + ttl,
             last_seen=coordinator.clients_last_updated,
-            name=coordinator.get_device_name() if coordinator._initialized else coordinator._address,
-            mac=coordinator.get_mac(), reliable=reliable and updated is not None,
+            name=(
+                coordinator.get_device_name()
+                if coordinator._initialized
+                else coordinator._address
+            ),
+            mac=coordinator.get_mac(),
+            reliable=reliable and updated is not None,
         )
         self.refresh()
 
@@ -147,8 +170,11 @@ class ClientPresence:
             return
         now = self._clock()
         expected = self._expected_sources()
-        fresh = {entry_id: source for entry_id, source in self.sources.items()
-                 if entry_id in expected and source.reliable and now < source.expires}
+        fresh = {
+            entry_id: source
+            for entry_id, source in self.sources.items()
+            if entry_id in expected and source.reliable and now < source.expires
+        }
         all_reliable = bool(expected) and len(fresh) == len(expected)
         for mac, presence in self.clients.items():
             sightings = [source for source in fresh.values() if mac in source.clients]
@@ -183,8 +209,11 @@ class ClientPresence:
             self._cancel_timer = None
         if self.clients:
             deadlines = [source.expires for source in fresh.values()]
-            deadlines.extend(presence.missing_since + presence.grace
-                             for presence in self.clients.values() if presence.missing_since is not None)
+            deadlines.extend(
+                presence.missing_since + presence.grace
+                for presence in self.clients.values()
+                if presence.missing_since is not None
+            )
             if deadlines:
                 self._cancel_timer = async_call_later(
                     self.hass, max(0.01, min(deadlines) - now), self._timer_fired

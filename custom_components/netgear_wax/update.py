@@ -3,7 +3,11 @@
 import asyncio
 
 import aiohttp
-from homeassistant.components.update import UpdateDeviceClass, UpdateEntity, UpdateEntityFeature
+from homeassistant.components.update import (
+    UpdateDeviceClass,
+    UpdateEntity,
+    UpdateEntityFeature,
+)
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 
@@ -15,7 +19,9 @@ async def async_setup_entry(hass, entry, async_add_entities):
     """Add the firmware update entity using the existing coordinator."""
     if not hass.data[DOMAIN][entry.entry_id].client.supports_firmware:
         return
-    async_add_entities([NetgearFirmwareUpdate(hass.data[DOMAIN][entry.entry_id], entry)])
+    async_add_entities(
+        [NetgearFirmwareUpdate(hass.data[DOMAIN][entry.entry_id], entry)]
+    )
 
 
 class NetgearFirmwareUpdate(NetgearBaseEntity, UpdateEntity):
@@ -48,11 +54,18 @@ class NetgearFirmwareUpdate(NetgearBaseEntity, UpdateEntity):
     async def async_install(self, version, backup, **kwargs):
         """Install the AP's latest advertised firmware through its local API."""
         if version is not None or backup:
-            raise HomeAssistantError("Specific firmware versions and backups are not supported")
+            raise HomeAssistantError(
+                "Specific firmware versions and backups are not supported"
+            )
         if self._install_task is not None:
             raise HomeAssistantError("A firmware installation is already in progress")
-        if not self._coordinator.is_firmware_update_available() or not self.latest_version:
-            raise HomeAssistantError("No available firmware version is known; refresh first")
+        if (
+            not self._coordinator.is_firmware_update_available()
+            or not self.latest_version
+        ):
+            raise HomeAssistantError(
+                "No available firmware version is known; refresh first"
+            )
         self._install_task = asyncio.current_task()
         try:
             await self._coordinator.client.async_install_firmware(self.latest_version)

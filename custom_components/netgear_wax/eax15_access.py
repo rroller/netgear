@@ -19,7 +19,9 @@ NETWORKS = {"main": ("wifi", "acl_on"), "guest": ("wifi_guest", "acl_on_guest")}
 def _post_name(name):
     """What the stock page re-posts for a name: '+' and spaces become &nbsp;. Percent-encoded names are not reproduced."""
     if "%" in name:
-        raise AccessFormError("A client on the extender has a name that cannot be re-saved safely")
+        raise AccessFormError(
+            "A client on the extender has a name that cannot be re-saved safely"
+        )
     return name.replace("+", " ").replace("&nbsp;", " ").replace(" ", "&nbsp;")
 
 
@@ -36,7 +38,9 @@ def _snapshot(devices):
     for name, (_, key) in NETWORKS.items():
         value = str(devices.get(key))
         if value not in ("0", "1"):
-            raise AccessFormError(f"The extender did not say whether access control is on for the {name} network")
+            raise AccessFormError(
+                f"The extender did not say whether access control is on for the {name} network"
+            )
         flags[name] = value == "1"
     lists = {}
     for name, (list_key, _) in NETWORKS.items():
@@ -47,7 +51,9 @@ def _snapshot(devices):
             if not isinstance(entry, dict) or not normalize_mac(entry.get("mac", "")):
                 raise AccessFormError("A client on the extender has no address")
             if str(entry.get("block")) not in ("0", "1"):
-                raise AccessFormError("A client on the extender has an unknown block state")
+                raise AccessFormError(
+                    "A client on the extender has an unknown block state"
+                )
         lists[name] = entries
     return flags, lists
 
@@ -62,12 +68,20 @@ def build_post(devices, mac, blocked, network="main"):
     target = normalize_mac(mac)
     flags, lists = _snapshot(devices)
     if not flags[network]:
-        raise AccessFormError(f"Access control is off for the {network} network on the extender, so blocking has no effect")
-    found = [entry for entry in lists[network] if normalize_mac(entry.get("mac", "")) == target]
+        raise AccessFormError(
+            f"Access control is off for the {network} network on the extender, so blocking has no effect"
+        )
+    found = [
+        entry
+        for entry in lists[network]
+        if normalize_mac(entry.get("mac", "")) == target
+    ]
     if not found:
         if not blocked:
             return None, None  # not in the list: nothing is blocked
-        raise AccessFormError("The client must be connected to the extender to be added to its block list")
+        raise AccessFormError(
+            "The client must be connected to the extender to be added to its block list"
+        )
     if (str(found[0].get("block")) == "1") == blocked:
         return None, None
 
@@ -89,11 +103,18 @@ def _form(flags, lists, flag, toggles, change=None):
     if on["main"]:
         pairs.append(("access_control", "1"))
     for index, entry in enumerate(lists["main"]):
-        pairs.append((f"wifiNewItem{index}", _item(entry, target, blocked, network == "main")))
+        pairs.append(
+            (f"wifiNewItem{index}", _item(entry, target, blocked, network == "main"))
+        )
     if on["guest"]:
         pairs.append(("access_control_guest", "1"))
     for index, entry in enumerate(lists["guest"]):
-        pairs.append((f"wifiNewItemGuest{index}", _item(entry, target, blocked, network == "guest")))
+        pairs.append(
+            (
+                f"wifiNewItemGuest{index}",
+                _item(entry, target, blocked, network == "guest"),
+            )
+        )
     return pairs
 
 
@@ -108,14 +129,21 @@ def build_toggle_post(devices, network, on):
     flags, lists = _snapshot(devices)
     if flags[network] == on:
         return None
-    return _form(flags, lists, "wlacl_ctl" if network == "main" else "wlacl_ctl_guest", {network: on})
+    return _form(
+        flags,
+        lists,
+        "wlacl_ctl" if network == "main" else "wlacl_ctl_guest",
+        {network: on},
+    )
 
 
 def _item(entry, target, blocked, in_target_list):
     mac = normalize_mac(entry.get("mac", ""))
     if not mac:
         raise AccessFormError("A client on the extender has no address")
-    flag = blocked if in_target_list and mac == target else str(entry.get("block")) == "1"
+    flag = (
+        blocked if in_target_list and mac == target else str(entry.get("block")) == "1"
+    )
     return f"{1 if flag else 0} {mac.upper()} {_post_name(str(entry.get('name', '')))}"
 
 

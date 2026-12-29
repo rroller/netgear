@@ -1,4 +1,5 @@
 """Cross-AP presence behavior with a deterministic clock and real HA entities."""
+
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -24,28 +25,51 @@ def client(mac=MAC, hostname="Phone"):
 @pytest_asyncio.fixture
 async def env(tmp_path):
     hass = HomeAssistant(str(tmp_path))
-    entries = {name: SimpleNamespace(entry_id=name, disabled_by=None, domain=DOMAIN) for name in ("a", "b")}
-    hass.config_entries = SimpleNamespace(async_entries=lambda domain: list(entries.values()))
+    entries = {
+        name: SimpleNamespace(entry_id=name, disabled_by=None, domain=DOMAIN)
+        for name in ("a", "b")
+    }
+    hass.config_entries = SimpleNamespace(
+        async_entries=lambda domain: list(entries.values())
+    )
     hass.data[DOMAIN] = {}
     now = [1000.0]
     timers = []
+
     def schedule(hass, delay, callback):
         cancel = Mock()
         timers.append((delay, callback, cancel))
         return cancel
-    with patch("custom_components.netgear_wax.presence.async_call_later", side_effect=schedule):
+
+    with patch(
+        "custom_components.netgear_wax.presence.async_call_later", side_effect=schedule
+    ):
         manager = ClientPresence(hass, clock=lambda: now[0])
         hass.data[DOMAIN][DATA_PRESENCE] = manager
+
         def publish(ap, clients, reliable=True):
             coordinator = SimpleNamespace(
-                _entry_id=ap, _clients_last_success=now[0], _clients_interval=60,
-                update_interval=timedelta(seconds=60), clients_last_updated=f"seen-{now[0]}",
-                _initialized=True, get_wireless_clients=lambda: clients,
-                get_device_name=lambda: f"AP {ap}", get_mac=lambda: f"mac-{ap}",
+                _entry_id=ap,
+                _clients_last_success=now[0],
+                _clients_interval=60,
+                update_interval=timedelta(seconds=60),
+                clients_last_updated=f"seen-{now[0]}",
+                _initialized=True,
+                get_wireless_clients=lambda: clients,
+                get_device_name=lambda: f"AP {ap}",
+                get_mac=lambda: f"mac-{ap}",
             )
             manager.update_source(coordinator, reliable)
             return coordinator
-        yield SimpleNamespace(hass=hass, manager=manager, now=now, entries=entries, publish=publish, timers=timers)
+
+        yield SimpleNamespace(
+            hass=hass,
+            manager=manager,
+            now=now,
+            entries=entries,
+            publish=publish,
+            timers=timers,
+        )
         manager.close()
 
 
@@ -190,10 +214,13 @@ async def test_latest_ap_and_last_seen_are_not_refreshed_by_cached_reads(env):
 
 async def test_platform_adds_only_selected_clients_and_unload_releases_them(env):
     from custom_components.netgear_wax.device_tracker import async_setup_entry
+
     env.publish("a", [client(), client(OTHER, "Laptop")])
     env.publish("b", [])
     cleanup = []
-    entry = SimpleNamespace(entry_id="a", options={"tracked_clients": [MAC]}, async_on_unload=cleanup.append)
+    entry = SimpleNamespace(
+        entry_id="a", options={"tracked_clients": [MAC]}, async_on_unload=cleanup.append
+    )
     add = Mock()
     await async_setup_entry(env.hass, entry, add)
     entities = add.call_args.args[0]
@@ -208,11 +235,14 @@ async def test_platform_adds_only_selected_clients_and_unload_releases_them(env)
 
 async def test_restore_home_applies_grace_instead_of_an_immediate_away(env):
     from unittest.mock import AsyncMock
+
     env.publish("a", [])
     env.publish("b", [])
     env.manager.claim(MAC, "a", 30)
     tracker = NetgearClientTracker(env.manager, MAC, "a")
-    tracker.async_get_last_state = AsyncMock(return_value=SimpleNamespace(state="home", attributes={"last_seen": "previous"}))
+    tracker.async_get_last_state = AsyncMock(
+        return_value=SimpleNamespace(state="home", attributes={"last_seen": "previous"})
+    )
     tracker.async_write_ha_state = Mock()
     await tracker.async_added_to_hass()
     assert tracker.state == "home"
@@ -227,10 +257,16 @@ async def test_restore_home_applies_grace_instead_of_an_immediate_away(env):
 
 async def test_restore_outage_state_retains_last_home_without_assuming_away(env):
     from unittest.mock import AsyncMock
+
     env.publish("a", [])
     env.manager.claim(MAC, "a", 30)
     tracker = NetgearClientTracker(env.manager, MAC, "a")
-    tracker.async_get_last_state = AsyncMock(return_value=SimpleNamespace(state="unavailable", attributes={"last_seen": "before-outage", "last_known_connected": True}))
+    tracker.async_get_last_state = AsyncMock(
+        return_value=SimpleNamespace(
+            state="unavailable",
+            attributes={"last_seen": "before-outage", "last_known_connected": True},
+        )
+    )
     await tracker.async_added_to_hass()
     assert not tracker.available  # AP b still lacks a successful snapshot.
     assert tracker.is_connected
@@ -283,6 +319,7 @@ async def test_coordinator_shutdown_releases_presence_polling_listener(env):
 
 async def test_ha_stop_cancels_presence_resources(env):
     from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+
     env.publish("a", [client()])
     env.publish("b", [])
     env.manager.claim(MAC, "a", 30)

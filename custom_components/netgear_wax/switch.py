@@ -1,4 +1,5 @@
 """Switch platform for netgear_wax."""
+
 import logging
 import time
 import aiohttp
@@ -17,7 +18,12 @@ from .wax_metrics import LED_NAMES
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 
 
-LED_LABELS = {"power": "Power", "lan_1": "LAN", "wlan24": "2.4GHz WLAN", "wlan5": "5GHz WLAN"}
+LED_LABELS = {
+    "power": "Power",
+    "lan_1": "LAN",
+    "wlan24": "2.4GHz WLAN",
+    "wlan5": "5GHz WLAN",
+}
 
 
 async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
@@ -34,14 +40,21 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
 
     if getattr(coordinator.client, "supports_led_control", False):
         switches.extend(
-            NetgearLedSwitch(coordinator, entry, led) for led in getattr(coordinator.client, "led_names", LED_NAMES)
+            NetgearLedSwitch(coordinator, entry, led)
+            for led in getattr(coordinator.client, "led_names", LED_NAMES)
         )
 
     if getattr(coordinator.client, "supports_guest_control", False):
-        switches.extend(NetgearGuestSwitch(coordinator, entry, band) for band in coordinator.client.guest_bands)
+        switches.extend(
+            NetgearGuestSwitch(coordinator, entry, band)
+            for band in coordinator.client.guest_bands
+        )
 
     if getattr(coordinator.client, "supports_client_access", False):
-        switches.extend(NetgearAccessControlSwitch(coordinator, entry, network) for network in ("main", "guest"))
+        switches.extend(
+            NetgearAccessControlSwitch(coordinator, entry, network)
+            for network in ("main", "guest")
+        )
 
     if switches:
         async_add_devices(switches)
@@ -57,12 +70,16 @@ class NetgearLedSwitch(NetgearBaseEntity, SwitchEntity):
     _attr_entity_registry_enabled_default = False
     _attr_icon = "mdi:led-on"
 
-    def __init__(self, coordinator: NetgearDataUpdateCoordinator, config_entry, led: str):
+    def __init__(
+        self, coordinator: NetgearDataUpdateCoordinator, config_entry, led: str
+    ):
         """Create the switch for one named LED of this access point."""
         NetgearBaseEntity.__init__(self, coordinator, config_entry)
         SwitchEntity.__init__(self)
         self._led = led
-        self._attr_name = f"{coordinator.get_device_name()} {LED_LABELS.get(led) or led.title()} LED"
+        self._attr_name = (
+            f"{coordinator.get_device_name()} {LED_LABELS.get(led) or led.title()} LED"
+        )
 
     @property
     def unique_id(self):
@@ -101,7 +118,9 @@ class NetgearLedSwitch(NetgearBaseEntity, SwitchEntity):
             async with self._coordinator._update_lock:
                 await self._coordinator.client.async_set_led(self._led, on)
         except (aiohttp.ClientError, ValueError, TimeoutError) as error:
-            raise HomeAssistantError("LED change could not be confirmed; check the access point before retrying") from error
+            raise HomeAssistantError(
+                "LED change could not be confirmed; check the access point before retrying"
+            ) from error
         self.async_write_ha_state()
 
 
@@ -115,7 +134,9 @@ class NetgearGuestSwitch(NetgearBaseEntity, SwitchEntity):
     _attr_entity_registry_enabled_default = False
     _attr_icon = "mdi:wifi-star"
 
-    def __init__(self, coordinator: NetgearDataUpdateCoordinator, config_entry, band: str):
+    def __init__(
+        self, coordinator: NetgearDataUpdateCoordinator, config_entry, band: str
+    ):
         NetgearBaseEntity.__init__(self, coordinator, config_entry)
         SwitchEntity.__init__(self)
         self._band = band
@@ -128,7 +149,9 @@ class NetgearGuestSwitch(NetgearBaseEntity, SwitchEntity):
     @property
     def is_on(self):
         metrics = getattr(self._coordinator.client, "metrics", None) or {}
-        value = ((metrics.get("radios") or {}).get(self._band) or {}).get("guest_enabled")
+        value = ((metrics.get("radios") or {}).get(self._band) or {}).get(
+            "guest_enabled"
+        )
         return value if isinstance(value, bool) else None
 
     async def async_turn_on(self, **kwargs):  # pylint: disable=unused-argument
@@ -159,7 +182,9 @@ class NetgearAccessControlSwitch(NetgearBaseEntity, SwitchEntity):
     _attr_entity_registry_enabled_default = False
     _attr_icon = "mdi:shield-account"
 
-    def __init__(self, coordinator: NetgearDataUpdateCoordinator, config_entry, network: str):
+    def __init__(
+        self, coordinator: NetgearDataUpdateCoordinator, config_entry, network: str
+    ):
         NetgearBaseEntity.__init__(self, coordinator, config_entry)
         SwitchEntity.__init__(self)
         self._network = network
@@ -185,9 +210,13 @@ class NetgearAccessControlSwitch(NetgearBaseEntity, SwitchEntity):
     async def _set(self, on: bool):
         try:
             async with self._coordinator._update_lock:
-                await self._coordinator.client.async_set_access_control(self._network, on)
+                await self._coordinator.client.async_set_access_control(
+                    self._network, on
+                )
         except (aiohttp.ClientError, ValueError, TimeoutError) as error:
-            raise HomeAssistantError(f"Access control change failed: {error}") from error
+            raise HomeAssistantError(
+                f"Access control change failed: {error}"
+            ) from error
         self.async_write_ha_state()
         await self._coordinator.async_request_refresh()
 
@@ -195,7 +224,9 @@ class NetgearAccessControlSwitch(NetgearBaseEntity, SwitchEntity):
 class NetgearSsidBinarySwitch(NetgearBaseEntity, SwitchEntity):
     """netgear_wax SSID switch class. Used to enable or disable Wi-Fi SSIDs"""
 
-    def __init__(self, coordinator: NetgearDataUpdateCoordinator, config_entry, ssid: Ssid):
+    def __init__(
+        self, coordinator: NetgearDataUpdateCoordinator, config_entry, ssid: Ssid
+    ):
         NetgearBaseEntity.__init__(self, coordinator, config_entry)
         SwitchEntity.__init__(self)
 
@@ -227,8 +258,9 @@ class NetgearSsidBinarySwitch(NetgearBaseEntity, SwitchEntity):
             await self._coordinator.async_refresh()
         except (aiohttp.ClientError, ValueError, TimeoutError) as error:
             self._last_flipped_time = 0
-            raise HomeAssistantError("Wireless change could not be confirmed; check the AP before retrying") from error
-
+            raise HomeAssistantError(
+                "Wireless change could not be confirmed; check the AP before retrying"
+            ) from error
 
     @property
     def name(self):
@@ -246,7 +278,7 @@ class NetgearSsidBinarySwitch(NetgearBaseEntity, SwitchEntity):
 
     @property
     def is_on(self):
-        """ Return true if the ssid is enabled """
+        """Return true if the ssid is enabled"""
         ssids = self._coordinator.get_ssids_by_ssid_id(self._ssid_id)
 
         # The API to enable or disable an ssid is very slow. It can take 20 seconds to complete.

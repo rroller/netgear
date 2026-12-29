@@ -84,11 +84,15 @@ async def coordinator(tmp_path, client):
     """Use the real Home Assistant coordinator without starting HA."""
     hass = HomeAssistant(str(tmp_path))
     from homeassistant.helpers import frame
+
     if hasattr(frame, "async_setup"):
         frame.async_setup(hass)
     from homeassistant.helpers import device_registry as dr
+
     hass.data[dr.DATA_REGISTRY] = dr.DeviceRegistry(hass)
-    with patch.object(dr.async_get(hass)._store, "async_load", new=AsyncMock(return_value=None)):
+    with patch.object(
+        dr.async_get(hass)._store, "async_load", new=AsyncMock(return_value=None)
+    ):
         await dr.async_get(hass).async_load()
     with patch("custom_components.netgear_wax.async_get_clientsession"):
         result = NetgearDataUpdateCoordinator(
@@ -181,7 +185,9 @@ async def test_http_errors_propagate_without_parsing_html(client, status):
         status=status, body="<html>Error</html>"
     )
     client.async_login = AsyncMock()
-    with pytest.raises(NetgearAuthenticationError if status == 401 else aiohttp.ClientResponseError):
+    with pytest.raises(
+        NetgearAuthenticationError if status == 401 else aiohttp.ClientResponseError
+    ):
         await client.check_for_firmware_updates()
     assert client._session.post.await_count <= 2
 
@@ -388,22 +394,30 @@ async def test_stop_preserves_cancellation(coordinator, client):
         await coordinator.async_stop({})
 
 
-@pytest.mark.parametrize("token_location", ["header", "body", "missing_cookie", "missing_token"])
-async def test_login_diagnostics_do_not_expose_response_secrets(client, caplog, token_location):
+@pytest.mark.parametrize(
+    "token_location", ["header", "body", "missing_cookie", "missing_token"]
+)
+async def test_login_diagnostics_do_not_expose_response_secrets(
+    client, caplog, token_location
+):
     """Login diagnostics must not include raw HTML, cookies, or security tokens."""
     cookie = "private-session-cookie"
     token = "private-security-token"
     body_secret = "private-response-content"
     client._session.get.return_value = response(
         body=body_secret,
-        headers={} if token_location == "missing_cookie" else {
-            "Set-Cookie": f"lhttpdsid={cookie}; Path=/; HttpOnly"
-        },
+        headers=(
+            {}
+            if token_location == "missing_cookie"
+            else {"Set-Cookie": f"lhttpdsid={cookie}; Path=/; HttpOnly"}
+        ),
     )
     client._session.post.return_value = response(
-        {"system": {"security_token": token}} if token_location == "body" else {
-            "message": body_secret
-        },
+        (
+            {"system": {"security_token": token}}
+            if token_location == "body"
+            else {"message": body_secret}
+        ),
         headers={"security": token} if token_location == "header" else {},
     )
     with caplog.at_level("DEBUG", logger="custom_components.netgear_wax"):
@@ -460,8 +474,12 @@ async def setup_env(tmp_path):
         add_update_listener=Mock(),
         async_on_unload=Mock(),
     )
-    with patch("custom_components.netgear_wax.NetgearDataUpdateCoordinator", FakeCoordinator), patch(
-        "custom_components.netgear_wax.FIRST_REFRESH_TIMEOUT", 0.05
+    with (
+        patch(
+            "custom_components.netgear_wax.NetgearDataUpdateCoordinator",
+            FakeCoordinator,
+        ),
+        patch("custom_components.netgear_wax.FIRST_REFRESH_TIMEOUT", 0.05),
     ):
         yield hass, entry
 
@@ -536,8 +554,11 @@ async def test_pending_setup_cleanup_without_integration_unload(setup_env, chang
     """Retry-state entries must clean up even when HA skips integration unload."""
     from types import MappingProxyType
     from homeassistant.config_entries import (
-        ConfigEntry, ConfigEntryState, ConfigEntryChange,
-        ConfigEntryDisabler, SIGNAL_CONFIG_ENTRY_CHANGED,
+        ConfigEntry,
+        ConfigEntryState,
+        ConfigEntryChange,
+        ConfigEntryDisabler,
+        SIGNAL_CONFIG_ENTRY_CHANGED,
     )
     from homeassistant.const import EVENT_HOMEASSISTANT_STOP
     from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -545,12 +566,21 @@ async def test_pending_setup_cleanup_without_integration_unload(setup_env, chang
     hass, fake_entry = setup_env
     entry_kwargs = (
         {"subentries_data": []}
-        if "subentries_data" in inspect.signature(ConfigEntry).parameters else {}
+        if "subentries_data" in inspect.signature(ConfigEntry).parameters
+        else {}
     )
     entry = ConfigEntry(
-        data=fake_entry.data, discovery_keys=MappingProxyType({}), domain=DOMAIN,
-        entry_id=fake_entry.entry_id, minor_version=1, options={}, source="user",
-        title="AP", unique_id="test", version=1, state=ConfigEntryState.SETUP_RETRY,
+        data=fake_entry.data,
+        discovery_keys=MappingProxyType({}),
+        domain=DOMAIN,
+        entry_id=fake_entry.entry_id,
+        minor_version=1,
+        options={},
+        source="user",
+        title="AP",
+        unique_id="test",
+        version=1,
+        state=ConfigEntryState.SETUP_RETRY,
         **entry_kwargs,
     )
     with pytest.raises(ConfigEntryNotReady):
@@ -570,8 +600,13 @@ async def test_pending_setup_cleanup_without_integration_unload(setup_env, chang
         if change == "disabled":
             object.__setattr__(entry, "disabled_by", ConfigEntryDisabler.USER)
         async_dispatcher_send(
-            hass, SIGNAL_CONFIG_ENTRY_CHANGED,
-            ConfigEntryChange.REMOVED if change == "removed" else ConfigEntryChange.UPDATED,
+            hass,
+            SIGNAL_CONFIG_ENTRY_CHANGED,
+            (
+                ConfigEntryChange.REMOVED
+                if change == "removed"
+                else ConfigEntryChange.UPDATED
+            ),
             entry,
         )
     await hass.async_block_till_done(wait_background_tasks=True)
@@ -625,7 +660,10 @@ async def test_logout_timeout_releases_logbook_listener(coordinator, client):
 
 async def test_pending_listeners_are_removed_after_success(setup_env):
     """Signals after successful setup must not dispose of the loaded coordinator."""
-    from homeassistant.config_entries import ConfigEntryChange, SIGNAL_CONFIG_ENTRY_CHANGED
+    from homeassistant.config_entries import (
+        ConfigEntryChange,
+        SIGNAL_CONFIG_ENTRY_CHANGED,
+    )
     from homeassistant.helpers.dispatcher import async_dispatcher_send
 
     hass, entry = setup_env
@@ -634,7 +672,9 @@ async def test_pending_listeners_are_removed_after_success(setup_env):
     coordinator = FakeCoordinator.instances[0]
     coordinator.release.set()
     assert await async_setup_entry(hass, entry)
-    async_dispatcher_send(hass, SIGNAL_CONFIG_ENTRY_CHANGED, ConfigEntryChange.REMOVED, entry)
+    async_dispatcher_send(
+        hass, SIGNAL_CONFIG_ENTRY_CHANGED, ConfigEntryChange.REMOVED, entry
+    )
     await hass.async_block_till_done(wait_background_tasks=True)
     coordinator.async_stop.assert_not_awaited()
     assert hass.data[DOMAIN][entry.entry_id] is coordinator
@@ -642,7 +682,10 @@ async def test_pending_listeners_are_removed_after_success(setup_env):
 
 async def test_force_update_fetches_data_with_automatic_polling_disabled(coordinator):
     """The update_entity service must refresh even with should_poll disabled."""
-    from homeassistant.helpers.entity_component import DATA_INSTANCES, async_update_entity
+    from homeassistant.helpers.entity_component import (
+        DATA_INSTANCES,
+        async_update_entity,
+    )
 
     coordinator.config_entry = SimpleNamespace(pref_disable_polling=True)
     coordinator._async_update_data = AsyncMock(return_value=DeviceState())
@@ -666,25 +709,48 @@ async def test_force_update_fetches_data_with_automatic_polling_disabled(coordin
 
 
 @pytest.mark.parametrize("polling_disabled", [True, False])
-async def test_retry_cleanup_does_not_shutdown_cached_coordinator(tmp_path, client, polling_disabled):
+async def test_retry_cleanup_does_not_shutdown_cached_coordinator(
+    tmp_path, client, polling_disabled
+):
     """Use HA's real failed-setup cleanup before reusing a pending coordinator."""
     from types import MappingProxyType
     from homeassistant.config_entries import ConfigEntry, current_entry
-    from homeassistant.helpers.entity_component import DATA_INSTANCES, async_update_entity
+    from homeassistant.helpers.entity_component import (
+        DATA_INSTANCES,
+        async_update_entity,
+    )
 
     hass = HomeAssistant(str(tmp_path))
     from homeassistant.helpers import frame
+
     if hasattr(frame, "async_setup"):
         frame.async_setup(hass)
     client.async_logout = AsyncMock()
     hass.data[DOMAIN] = {}
     hass.config_entries = SimpleNamespace(async_forward_entry_setups=AsyncMock())
-    kwargs = {"subentries_data": []} if "subentries_data" in inspect.signature(ConfigEntry).parameters else {}
+    kwargs = (
+        {"subentries_data": []}
+        if "subentries_data" in inspect.signature(ConfigEntry).parameters
+        else {}
+    )
     entry = ConfigEntry(
-        data={"username": "admin", "password": "pw", "address": "ap.example", "port": 443, "mac": "test-mac"},
-        discovery_keys=MappingProxyType({}), domain=DOMAIN, minor_version=1,
-        options={}, source="user", title="AP", unique_id="test", version=1,
-        pref_disable_polling=polling_disabled, **kwargs,
+        data={
+            "username": "admin",
+            "password": "pw",
+            "address": "ap.example",
+            "port": 443,
+            "mac": "test-mac",
+        },
+        discovery_keys=MappingProxyType({}),
+        domain=DOMAIN,
+        minor_version=1,
+        options={},
+        source="user",
+        title="AP",
+        unique_id="test",
+        version=1,
+        pref_disable_polling=polling_disabled,
+        **kwargs,
     )
     release = asyncio.Event()
     refreshes = []
@@ -701,7 +767,9 @@ async def test_retry_cleanup_does_not_shutdown_cached_coordinator(tmp_path, clie
     try:
         with (
             patch("custom_components.netgear_wax.async_get_clientsession"),
-            patch("custom_components.netgear_wax.NetgearWaxClient", return_value=client),
+            patch(
+                "custom_components.netgear_wax.NetgearWaxClient", return_value=client
+            ),
             patch.object(NetgearDataUpdateCoordinator, "_async_update_data", fetch),
             patch("custom_components.netgear_wax.FIRST_REFRESH_TIMEOUT", 0.01),
         ):
@@ -721,7 +789,9 @@ async def test_retry_cleanup_does_not_shutdown_cached_coordinator(tmp_path, clie
             entity.hass = hass
             entity.entity_id = "sensor.retry_refresh"
             entity._async_write_ha_state = Mock()
-            hass.data[DATA_INSTANCES] = {"sensor": SimpleNamespace(get_entity=Mock(return_value=entity))}
+            hass.data[DATA_INSTANCES] = {
+                "sensor": SimpleNamespace(get_entity=Mock(return_value=entity))
+            }
             await async_update_entity(hass, entity.entity_id)
             assert refreshes == [coordinator, coordinator]
             entity._async_write_ha_state.assert_called_once()
@@ -754,15 +824,32 @@ async def test_reload_uses_home_assistant_entry_lifecycle():
 
 
 @pytest.mark.parametrize("token_location", ["header", "body"])
-@pytest.mark.parametrize("cookie_location", ["get", "get_redirect", "post", "post_redirect", "rotated_get", "rotated_post", "parsed_only"])
-async def test_login_accepts_session_cookies_across_response_chains(client, cookie_location, token_location):
+@pytest.mark.parametrize(
+    "cookie_location",
+    [
+        "get",
+        "get_redirect",
+        "post",
+        "post_redirect",
+        "rotated_get",
+        "rotated_post",
+        "parsed_only",
+    ],
+)
+async def test_login_accepts_session_cookies_across_response_chains(
+    client, cookie_location, token_location
+):
     """Old and new firmware may issue or rotate cookies before or after login."""
     before = response({})
     login = response(
         {"system": {"security_token": "new-token"}} if token_location == "body" else {},
         headers={"security": "new-token"} if token_location == "header" else {},
     )
-    issued = response(headers={"Set-Cookie": "lhttpdsid=new-cookie; Path=/; HttpOnly; SameSite=Strict"})
+    issued = response(
+        headers={
+            "Set-Cookie": "lhttpdsid=new-cookie; Path=/; HttpOnly; SameSite=Strict"
+        }
+    )
     old = response(headers={"Set-Cookie": "lhttpdsid=prior-cookie; Path=/"})
     if cookie_location == "get":
         before = issued
@@ -789,17 +876,26 @@ async def test_login_accepts_session_cookies_across_response_chains(client, cook
     assert client.get_auth_header() == {"security": "new-token"}
     sent = client._session.post.call_args.kwargs["cookies"]
     expected = (
-        {"lhttpdsid": "new-cookie"} if cookie_location in ("get", "get_redirect", "rotated_get")
-        else {"lhttpdsid": "prior-cookie"} if cookie_location == "rotated_post" else None
+        {"lhttpdsid": "new-cookie"}
+        if cookie_location in ("get", "get_redirect", "rotated_get")
+        else (
+            {"lhttpdsid": "prior-cookie"} if cookie_location == "rotated_post" else None
+        )
     )
     assert sent == expected
     await client.check_for_firmware_updates()
-    assert client._session.post.call_args.kwargs["cookies"] == {"lhttpdsid": "new-cookie"}
+    assert client._session.post.call_args.kwargs["cookies"] == {
+        "lhttpdsid": "new-cookie"
+    }
     assert client._session.post.call_args.kwargs["headers"] == {"security": "new-token"}
 
 
-@pytest.mark.parametrize("cookie_header", ["other=private-value; Path=/; HttpOnly", "lhttpdsid=; Path=/"])
-async def test_login_requires_nonempty_cookie_after_post_without_logging_values(client, caplog, cookie_header):
+@pytest.mark.parametrize(
+    "cookie_header", ["other=private-value; Path=/; HttpOnly", "lhttpdsid=; Path=/"]
+)
+async def test_login_requires_nonempty_cookie_after_post_without_logging_values(
+    client, caplog, cookie_header
+):
     """Missing cookies fail after POST and diagnostic logs contain names only."""
     client._session.get.return_value = response(headers={"Set-Cookie": cookie_header})
     client._session.post.return_value = response(
@@ -822,11 +918,19 @@ async def test_login_requires_nonempty_cookie_after_post_without_logging_values(
 
 @pytest.mark.parametrize("stage", ["get", "post"])
 @pytest.mark.parametrize("status", [401, 403, 500])
-async def test_login_http_errors_are_not_masked_by_missing_cookie(client, stage, status):
+async def test_login_http_errors_are_not_masked_by_missing_cookie(
+    client, stage, status
+):
     """Cookie fallback must not conceal rejected logins or device HTTP errors."""
-    client._session.get.return_value = response(status=status if stage == "get" else 200)
+    client._session.get.return_value = response(
+        status=status if stage == "get" else 200
+    )
     client._session.post.return_value = response(status=status)
-    expected = NetgearAuthenticationError if stage == "post" and status in (401, 403) else aiohttp.ClientResponseError
+    expected = (
+        NetgearAuthenticationError
+        if stage == "post" and status in (401, 403)
+        else aiohttp.ClientResponseError
+    )
     with pytest.raises(expected) as error:
         await client.async_login()
     if expected is aiohttp.ClientResponseError:
@@ -846,9 +950,11 @@ async def test_firmware_update_entity_reports_wax610_upgrade(coordinator, client
     await setup_update(coordinator.hass, entry, add)
     entity = add.call_args.args[0][0]
     legacy = NetgearUpdateSensor(coordinator, entry, "Update")
-    client._session.post.return_value = response(state_response(
-        {"ImageAvailable": "1", "ImageVersion": "V15.0.0.18"}, version="V12.8.0.7"
-    ))
+    client._session.post.return_value = response(
+        state_response(
+            {"ImageAvailable": "1", "ImageVersion": "V15.0.0.18"}, version="V12.8.0.7"
+        )
+    )
     coordinator._state = await client.async_get_state(check_firmware=True)
     assert entity.state == "on"
     assert entity.installed_version == "12.8.0.7"
@@ -866,9 +972,11 @@ async def test_firmware_update_entity_reports_wax610_upgrade(coordinator, client
     assert entity.state == "on"
 
     # Installing through the AP clears the update in both old and new entities.
-    client._session.post.return_value = response(state_response(
-        {"ImageAvailable": "0", "ImageVersion": "V15.0.0.18"}, version="V15.0.0.18"
-    ))
+    client._session.post.return_value = response(
+        state_response(
+            {"ImageAvailable": "0", "ImageVersion": "V15.0.0.18"}, version="V15.0.0.18"
+        )
+    )
     coordinator._state = await client.async_get_state(True)
     assert entity.state == "off"
     assert entity.latest_version == entity.installed_version == "15.0.0.18"
@@ -876,32 +984,44 @@ async def test_firmware_update_entity_reports_wax610_upgrade(coordinator, client
 
 
 @pytest.mark.parametrize("version", [None, "", "0", "-"])
-async def test_firmware_update_entity_unknown_without_available_version(coordinator, client, version):
+async def test_firmware_update_entity_unknown_without_available_version(
+    coordinator, client, version
+):
     """Do not invent a target version if the device only supplies an update flag."""
     from custom_components.netgear_wax.update import NetgearFirmwareUpdate
 
     coordinator._state = DeviceState(device_name="WAX610", firmware_version="12.8.0.7")
     entity = NetgearFirmwareUpdate(coordinator, SimpleNamespace())
     assert entity.state is None
-    client._session.post.return_value = response(state_response(
-        {"ImageAvailable": "1", "ImageVersion": version}, version="12.8.0.7"
-    ))
+    client._session.post.return_value = response(
+        state_response(
+            {"ImageAvailable": "1", "ImageVersion": version}, version="12.8.0.7"
+        )
+    )
     coordinator._state = await client.async_get_state(True)
     assert entity.latest_version is None
     assert entity.state is None
 
 
-async def test_firmware_update_creates_and_clears_bell_notification(coordinator, client):
+async def test_firmware_update_creates_and_clears_bell_notification(
+    coordinator, client
+):
     """Use HA's real notification store, including dismissal and version changes."""
     from homeassistant.components import persistent_notification
 
-    notifications = persistent_notification._async_get_or_create_notifications(coordinator.hass)
+    notifications = persistent_notification._async_get_or_create_notifications(
+        coordinator.hass
+    )
     notification_id = f"{DOMAIN}_firmware_test-entry"
-    persistent_notification.async_create(coordinator.hass, "unrelated", notification_id="other")
+    persistent_notification.async_create(
+        coordinator.hass, "unrelated", notification_id="other"
+    )
     client.check_for_firmware_updates = AsyncMock()
-    client._session.post.return_value = response(state_response(
-        {"ImageAvailable": "1", "ImageVersion": "V15.0.0.18"}, version="V12.8.0.7"
-    ))
+    client._session.post.return_value = response(
+        state_response(
+            {"ImageAvailable": "1", "ImageVersion": "V15.0.0.18"}, version="V12.8.0.7"
+        )
+    )
     await coordinator._async_update_data()
     notification = notifications[notification_id]
     assert "Test AP" in notification["title"]
@@ -916,9 +1036,11 @@ async def test_firmware_update_creates_and_clears_bell_notification(coordinator,
     await coordinator._async_update_data()
     assert notification_id not in notifications
 
-    client._session.post.return_value = response(state_response(
-        {"ImageAvailable": "1", "ImageVersion": "V15.0.0.19"}, version="V12.8.0.7"
-    ))
+    client._session.post.return_value = response(
+        state_response(
+            {"ImageAvailable": "1", "ImageVersion": "V15.0.0.19"}, version="V12.8.0.7"
+        )
+    )
     await coordinator._async_update_data()
     assert "V15.0.0.19" in notifications[notification_id]["message"]
 
@@ -927,24 +1049,30 @@ async def test_firmware_update_creates_and_clears_bell_notification(coordinator,
     await coordinator._async_update_data()
     assert notification_id in notifications
 
-    client._session.post.return_value = response(state_response(
-        {"ImageAvailable": "0"}, version="V15.0.0.19"
-    ))
+    client._session.post.return_value = response(
+        state_response({"ImageAvailable": "0"}, version="V15.0.0.19")
+    )
     await coordinator._async_update_data()
     assert notification_id not in notifications
     assert "other" in notifications
 
 
-async def test_firmware_bell_notification_without_version_and_unknown_state(coordinator, client):
+async def test_firmware_bell_notification_without_version_and_unknown_state(
+    coordinator, client
+):
     """A known update flag can notify without a version; unknown must not notify."""
     from homeassistant.components import persistent_notification
 
-    notifications = persistent_notification._async_get_or_create_notifications(coordinator.hass)
+    notifications = persistent_notification._async_get_or_create_notifications(
+        coordinator.hass
+    )
     client.check_for_firmware_updates = AsyncMock()
     client._session.post.return_value = response(state_response())
     await coordinator._async_update_data()
     assert not notifications
-    client._session.post.return_value = response(state_response({"ImageAvailable": "1"}))
+    client._session.post.return_value = response(
+        state_response({"ImageAvailable": "1"})
+    )
     await coordinator._async_update_data()
     notification_id = f"{DOMAIN}_firmware_test-entry"
     assert "A firmware update" in notifications[notification_id]["message"]
@@ -952,37 +1080,58 @@ async def test_firmware_bell_notification_without_version_and_unknown_state(coor
 
 async def test_install_firmware_uses_upgrade_command_and_verifies_reboot(client):
     """Match the AP web UI's download/flash sequence and verify installed firmware."""
-    available = state_response({"ImageAvailable": "1", "ImageVersion": "V15.0.0.18"}, version="V12.8.0.7")
+    available = state_response(
+        {"ImageAvailable": "1", "ImageVersion": "V15.0.0.18"}, version="V12.8.0.7"
+    )
     client._session.post.side_effect = [
-        response(available), response({"status": 0}),
+        response(available),
+        response({"status": 0}),
         response({"status": 0, "percent": "20"}),
-        response({"status": 0, "percent": "100"}), response(available),
-        response({"status": 0, "percent": "50"}), response(available),
-        response({"status": 0, "percent": "100"}), aiohttp.ClientConnectionError("rebooting"),
+        response({"status": 0, "percent": "100"}),
+        response(available),
+        response({"status": 0, "percent": "50"}),
+        response(available),
+        response({"status": 0, "percent": "100"}),
+        aiohttp.ClientConnectionError("rebooting"),
         response(state_response({"ImageAvailable": "0"}, version="V15.0.0.18")),
     ]
-    with patch("custom_components.netgear_wax.client_wax.FIRMWARE_PROGRESS_INTERVAL", 0):
+    with patch(
+        "custom_components.netgear_wax.client_wax.FIRMWARE_PROGRESS_INTERVAL", 0
+    ):
         await client.async_install_firmware("15.0.0.18")
     requests = [call.kwargs for call in client._session.post.call_args_list]
-    commands = [json.loads(call["data"]) for call in requests if call["url"].endswith("/LogFile")]
+    commands = [
+        json.loads(call["data"])
+        for call in requests
+        if call["url"].endswith("/LogFile")
+    ]
     assert commands == [
         {"method": 7, "fwUpgrade": 0},
-        {"method": 6, "fwPercent": 0}, {"method": 6, "fwPercent": 0},
-        {"method": 6, "fwPercent": 1}, {"method": 6, "fwPercent": 1},
+        {"method": 6, "fwPercent": 0},
+        {"method": 6, "fwPercent": 0},
+        {"method": 6, "fwPercent": 1},
+        {"method": 6, "fwPercent": 1},
     ]
     assert all(call["headers"] == {"security": "old-token"} for call in requests)
     assert all(call["cookies"] == {"lhttpdsid": "old-cookie"} for call in requests)
     assert not client.firmware_install_in_progress
 
 
-@pytest.mark.parametrize("percent", [110, 111, 112, 113, 114, 115, 101, None, "bad", True])
-async def test_install_firmware_surfaces_progress_errors_without_resending(client, percent):
+@pytest.mark.parametrize(
+    "percent", [110, 111, 112, 113, 114, 115, 101, None, "bad", True]
+)
+async def test_install_firmware_surfaces_progress_errors_without_resending(
+    client, percent
+):
     """Progress failure codes must never repeat the firmware installation command."""
     client._session.post.side_effect = [
         response(state_response({"ImageAvailable": "1", "ImageVersion": "V15.0.0.18"})),
-        response({"status": 0}), response({"status": 0, "percent": percent}),
+        response({"status": 0}),
+        response({"status": 0, "percent": percent}),
     ]
-    with patch("custom_components.netgear_wax.client_wax.FIRMWARE_PROGRESS_INTERVAL", 0):
+    with patch(
+        "custom_components.netgear_wax.client_wax.FIRMWARE_PROGRESS_INTERVAL", 0
+    ):
         with pytest.raises(ValueError):
             await client.async_install_firmware("15.0.0.18")
     assert client._session.post.await_count == 3
@@ -1003,7 +1152,9 @@ async def test_install_firmware_rejected_by_device_is_not_retried(client, status
 
 async def test_install_firmware_rejects_stale_target_before_starting(client):
     """A firmware version different from the one shown in HA must not be installed."""
-    client._session.post.return_value = response(state_response({"ImageAvailable": "1", "ImageVersion": "V16.0.0.1"}))
+    client._session.post.return_value = response(
+        state_response({"ImageAvailable": "1", "ImageVersion": "V16.0.0.1"})
+    )
     with pytest.raises(ValueError, match="version changed"):
         await client.async_install_firmware("15.0.0.18")
     client._session.post.assert_awaited_once()
@@ -1011,13 +1162,19 @@ async def test_install_firmware_rejects_stale_target_before_starting(client):
 
 async def test_install_monitor_has_deadline_and_cancellation_releases_guard(client):
     """A hung upgrade is bounded, and duplicate requests are blocked while waiting."""
-    client.async_get_state = AsyncMock(return_value=DeviceState(
-        firmware_version="12.8.0.7", firmware_update_available=True, firmware_latest_version="15.0.0.18"
-    ))
+    client.async_get_state = AsyncMock(
+        return_value=DeviceState(
+            firmware_version="12.8.0.7",
+            firmware_update_available=True,
+            firmware_latest_version="15.0.0.18",
+        )
+    )
     client.async_post = AsyncMock(return_value={"status": 0, "percent": 0})
     with (
         patch("custom_components.netgear_wax.client_wax.FIRMWARE_PROGRESS_INTERVAL", 0),
-        patch("custom_components.netgear_wax.client_wax.FIRMWARE_INSTALL_TIMEOUT", 0.01),
+        patch(
+            "custom_components.netgear_wax.client_wax.FIRMWARE_INSTALL_TIMEOUT", 0.01
+        ),
     ):
         with pytest.raises(ValueError, match="may still be upgrading"):
             await client.async_install_firmware("15.0.0.18")
@@ -1040,14 +1197,21 @@ async def test_ha_install_action_calls_client_and_refreshes(coordinator):
     from custom_components.netgear_wax.update import NetgearFirmwareUpdate
     from homeassistant.exceptions import HomeAssistantError
 
-    coordinator._state = DeviceState(device_name="AP", firmware_version="12.8.0.7", firmware_update_available=True, firmware_latest_version="V15.0.0.18")
+    coordinator._state = DeviceState(
+        device_name="AP",
+        firmware_version="12.8.0.7",
+        firmware_update_available=True,
+        firmware_latest_version="V15.0.0.18",
+    )
     coordinator.client.async_install_firmware = AsyncMock()
     coordinator.async_refresh = AsyncMock()
     entity = NetgearFirmwareUpdate(coordinator, SimpleNamespace())
     await entity.async_install(None, False)
     coordinator.client.async_install_firmware.assert_awaited_once_with("15.0.0.18")
     coordinator.async_refresh.assert_awaited_once()
-    coordinator.client.async_install_firmware.side_effect = ValueError("Firmware upgrade failed")
+    coordinator.client.async_install_firmware.side_effect = ValueError(
+        "Firmware upgrade failed"
+    )
     with pytest.raises(HomeAssistantError, match="Firmware upgrade failed"):
         await entity.async_install(None, False)
     assert entity._install_task is None
@@ -1083,7 +1247,12 @@ async def test_ha_keeps_install_in_progress_and_cancels_monitor_on_unload(coordi
     """Use HA's native install wrapper and verify the in-progress state lifecycle."""
     from custom_components.netgear_wax.update import NetgearFirmwareUpdate
 
-    coordinator._state = DeviceState(device_name="AP", firmware_version="12.8.0.7", firmware_update_available=True, firmware_latest_version="15.0.0.18")
+    coordinator._state = DeviceState(
+        device_name="AP",
+        firmware_version="12.8.0.7",
+        firmware_update_available=True,
+        firmware_latest_version="15.0.0.18",
+    )
     started = asyncio.Event()
     release = asyncio.Event()
 
@@ -1112,25 +1281,44 @@ async def test_device_info_firmware_updates_after_upgrade(coordinator, client):
 
     hass = coordinator.hass
     hass.config_entries = ConfigEntries(hass, {})
-    kwargs = {"subentries_data": []} if "subentries_data" in inspect.signature(ConfigEntry).parameters else {}
+    kwargs = (
+        {"subentries_data": []}
+        if "subentries_data" in inspect.signature(ConfigEntry).parameters
+        else {}
+    )
     entry = ConfigEntry(
-        entry_id="test-entry", data={}, discovery_keys=MappingProxyType({}),
-        domain=DOMAIN, minor_version=1, options={}, source="user",
-        title="AP", unique_id="test-mac", version=1, **kwargs,
+        entry_id="test-entry",
+        data={},
+        discovery_keys=MappingProxyType({}),
+        domain=DOMAIN,
+        minor_version=1,
+        options={},
+        source="user",
+        title="AP",
+        unique_id="test-mac",
+        version=1,
+        **kwargs,
     )
     hass.config_entries._entries[entry.entry_id] = entry
     registry = dr.async_get(hass)
     device = registry.async_get_or_create(
-        config_entry_id=entry.entry_id, identifiers={(DOMAIN, "test-mac")},
-        manufacturer="Netgear", model="WBE710", name="AP", sw_version="V12.8.1.2",
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "test-mac")},
+        manufacturer="Netgear",
+        model="WBE710",
+        name="AP",
+        sw_version="V12.8.1.2",
     )
     other = registry.async_get_or_create(
-        config_entry_id=entry.entry_id, identifiers={(DOMAIN, "other-mac")},
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "other-mac")},
         sw_version="V12.8.1.2",
     )
     client.check_for_firmware_updates = AsyncMock()
     client._session.post.return_value = response(state_response(version="V15.0.0.18"))
-    with patch.object(registry, "async_update_device", wraps=registry.async_update_device) as update:
+    with patch.object(
+        registry, "async_update_device", wraps=registry.async_update_device
+    ) as update:
         await coordinator._async_update_data()
         assert registry.async_get(device.id).sw_version == "V15.0.0.18"
         assert registry.async_get(other.id).sw_version == "V12.8.1.2"
@@ -1152,7 +1340,9 @@ async def test_first_refresh_does_not_create_device_registry_entry(coordinator, 
     registry = dr.async_get(coordinator.hass)
     client.check_for_firmware_updates = AsyncMock()
     client._session.post.return_value = response(state_response(version="V15.0.0.18"))
-    with patch.object(registry, "async_update_device", wraps=registry.async_update_device) as update:
+    with patch.object(
+        registry, "async_update_device", wraps=registry.async_update_device
+    ) as update:
         await coordinator._async_update_data()
     assert not registry.devices
     update.assert_not_called()
@@ -1163,7 +1353,9 @@ async def test_client_poll_cadence_and_failed_list_preservation(coordinator, cli
     client.check_for_firmware_updates = AsyncMock()
     client.async_get_state = AsyncMock(return_value=DeviceState(device_name="AP"))
     previous = [Mock(mac_address="00:11:22:33:44:55")]
-    client.async_get_wireless_clients = AsyncMock(side_effect=[previous, TimeoutError(), []])
+    client.async_get_wireless_clients = AsyncMock(
+        side_effect=[previous, TimeoutError(), []]
+    )
     coordinator._clients_interval = 300
     with patch("custom_components.netgear_wax.time.monotonic", return_value=100):
         await coordinator._async_update_data()
@@ -1181,12 +1373,18 @@ async def test_client_poll_cadence_and_failed_list_preservation(coordinator, cli
     assert coordinator.get_wireless_clients() == []
 
 
-@pytest.mark.parametrize("method", ["check_for_firmware_updates", "async_get_state", "async_get_wireless_clients"])
+@pytest.mark.parametrize(
+    "method",
+    ["check_for_firmware_updates", "async_get_state", "async_get_wireless_clients"],
+)
 async def test_rejected_credentials_trigger_ha_reauth(coordinator, client, method):
     from homeassistant.exceptions import ConfigEntryAuthFailed
+
     client.check_for_firmware_updates = AsyncMock()
     client.async_get_state = AsyncMock(return_value=DeviceState())
-    setattr(client, method, AsyncMock(side_effect=NetgearAuthenticationError("Rejected")))
+    setattr(
+        client, method, AsyncMock(side_effect=NetgearAuthenticationError("Rejected"))
+    )
     with pytest.raises(ConfigEntryAuthFailed):
         await coordinator._async_update_data()
 
@@ -1194,7 +1392,9 @@ async def test_rejected_credentials_trigger_ha_reauth(coordinator, client, metho
 @pytest.mark.parametrize("code", [26, 27])
 async def test_login_device_rejection_without_cookie_is_auth_failure(client, code):
     client._session.get.return_value = response()
-    client._session.post.return_value = response({"status": 1, "data": {"err_code": code}})
+    client._session.post.return_value = response(
+        {"status": 1, "data": {"err_code": code}}
+    )
     with pytest.raises(NetgearAuthenticationError):
         await client.async_login()
 
@@ -1230,6 +1430,7 @@ async def test_overlapping_refreshes_are_serialized(coordinator, client):
 async def test_initial_auth_failure_surfaces_after_background_refresh(setup_env):
     """The startup retry cache must preserve HA's reauthentication signal."""
     from homeassistant.exceptions import ConfigEntryAuthFailed
+
     hass, entry = setup_env
     with pytest.raises(ConfigEntryNotReady):
         await async_setup_entry(hass, entry)
@@ -1257,7 +1458,9 @@ async def test_reboot_uses_web_ui_command_and_invalidates_session(client):
 async def test_reboot_does_not_retry_uncertain_or_failed_commands(client, failure):
     client._session.post.return_value = response({"status": "1"})
     if failure != "rejected":
-        client._session.post.side_effect = TimeoutError() if failure == "timeout" else aiohttp.ClientConnectionError()
+        client._session.post.side_effect = (
+            TimeoutError() if failure == "timeout" else aiohttp.ClientConnectionError()
+        )
     with pytest.raises((ValueError, aiohttp.ClientError, TimeoutError)):
         await client.async_reboot()
     client._session.post.assert_awaited_once()
@@ -1268,7 +1471,11 @@ async def test_reboot_button_identity_and_firmware_guard(coordinator, client):
     from homeassistant.components.button import ButtonDeviceClass
     from homeassistant.const import EntityCategory
     from homeassistant.exceptions import HomeAssistantError
-    from custom_components.netgear_wax.button import NetgearRebootButton, async_setup_entry
+    from custom_components.netgear_wax.button import (
+        NetgearRebootButton,
+        async_setup_entry,
+    )
+
     coordinator._state = DeviceState(device_name="AP")
     entry = SimpleNamespace(entry_id="test-entry")
     coordinator.hass.data[DOMAIN] = {entry.entry_id: coordinator}
@@ -1297,7 +1504,13 @@ async def test_reboot_button_identity_and_firmware_guard(coordinator, client):
 async def test_firmware_bell_preference_does_not_hide_update_entity(coordinator):
     from homeassistant.components import persistent_notification as pn
     from custom_components.netgear_wax.update import NetgearFirmwareUpdate
-    coordinator._state = DeviceState(device_name="AP", firmware_version="1", firmware_update_available=True, firmware_latest_version="2")
+
+    coordinator._state = DeviceState(
+        device_name="AP",
+        firmware_version="1",
+        firmware_update_available=True,
+        firmware_latest_version="2",
+    )
     coordinator._async_notify_firmware_update()
     notifications = pn._async_get_or_create_notifications(coordinator.hass)
     assert f"{DOMAIN}_firmware_test-entry" in notifications
@@ -1312,9 +1525,14 @@ async def test_firmware_bell_preference_does_not_hide_update_entity(coordinator)
 
 
 @pytest.mark.parametrize("dismiss_all", [False, True])
-async def test_dismissed_versions_survive_new_coordinator_and_remain_per_ap(coordinator, dismiss_all):
+async def test_dismissed_versions_survive_new_coordinator_and_remain_per_ap(
+    coordinator, dismiss_all
+):
     from homeassistant.components import persistent_notification as pn
-    coordinator._state = DeviceState(device_name="AP", firmware_update_available=True, firmware_latest_version="V2")
+
+    coordinator._state = DeviceState(
+        device_name="AP", firmware_update_available=True, firmware_latest_version="V2"
+    )
     coordinator._async_notify_firmware_update()
     pn.async_create(coordinator.hass, "Unrelated", notification_id="unrelated")
     if dismiss_all:
@@ -1327,7 +1545,9 @@ async def test_dismissed_versions_survive_new_coordinator_and_remain_per_ap(coor
     saved = coordinator._notification_store.async_save.call_args.args[0]
     assert saved == {"dismissed_versions": ["2"]}
     with patch("custom_components.netgear_wax.async_get_clientsession"):
-        restarted = NetgearDataUpdateCoordinator(coordinator.hass, "ap.example", 443, "admin", "pw", "test-mac", "test-entry")
+        restarted = NetgearDataUpdateCoordinator(
+            coordinator.hass, "ap.example", 443, "admin", "pw", "test-mac", "test-entry"
+        )
     restarted._notification_store.async_load = AsyncMock(return_value=saved)
     restarted.client.async_get_state = AsyncMock(return_value=coordinator._state)
     restarted.client.async_get_ssids = AsyncMock(return_value=[])
@@ -1337,7 +1557,11 @@ async def test_dismissed_versions_survive_new_coordinator_and_remain_per_ap(coor
         await restarted._async_update_data()
         notifications = pn._async_get_or_create_notifications(coordinator.hass)
         assert f"{DOMAIN}_firmware_test-entry" not in notifications
-        restarted._state = DeviceState(device_name="AP", firmware_update_available=True, firmware_latest_version="3")
+        restarted._state = DeviceState(
+            device_name="AP",
+            firmware_update_available=True,
+            firmware_latest_version="3",
+        )
         restarted._async_notify_firmware_update()
         assert f"{DOMAIN}_firmware_test-entry" in notifications
     finally:
@@ -1347,7 +1571,10 @@ async def test_dismissed_versions_survive_new_coordinator_and_remain_per_ap(coor
 
 async def test_automatic_notification_clear_does_not_persist_dismissal(coordinator):
     from homeassistant.components import persistent_notification as pn
-    coordinator._state = DeviceState(device_name="AP", firmware_update_available=True, firmware_latest_version="2")
+
+    coordinator._state = DeviceState(
+        device_name="AP", firmware_update_available=True, firmware_latest_version="2"
+    )
     coordinator._async_notify_firmware_update()
     coordinator._state.firmware_update_available = False
     coordinator._async_notify_firmware_update()
@@ -1360,11 +1587,17 @@ async def test_firmware_dismissal_storage_round_trip(coordinator):
     """Write through HA's real Store and read it back from disk."""
     from homeassistant.components import persistent_notification as pn
     from homeassistant.helpers.storage import Store
+
     assert asyncio.get_running_loop() is coordinator.hass.loop
-    coordinator._notification_store = Store(coordinator.hass, 1, "netgear_wax.test-dismissal")
-    coordinator._state = DeviceState(device_name="AP", firmware_update_available=True, firmware_latest_version="V2")
+    coordinator._notification_store = Store(
+        coordinator.hass, 1, "netgear_wax.test-dismissal"
+    )
+    coordinator._state = DeviceState(
+        device_name="AP", firmware_update_available=True, firmware_latest_version="V2"
+    )
     coordinator._async_notify_firmware_update()
     pn.async_dismiss(coordinator.hass, f"{DOMAIN}_firmware_test-entry")
+
     async def execute(target, *args):
         return target(*args)
 
@@ -1372,7 +1605,9 @@ async def test_firmware_dismissal_storage_round_trip(coordinator):
     # serialization and disk I/O with an inline executor adapter.
     with patch.object(coordinator.hass, "async_add_executor_job", new=execute):
         await coordinator.async_shutdown()
-        saved = await Store(coordinator.hass, 1, "netgear_wax.test-dismissal").async_load()
+        saved = await Store(
+            coordinator.hass, 1, "netgear_wax.test-dismissal"
+        ).async_load()
     assert saved == {"dismissed_versions": ["2"]}
     assert Path(coordinator._notification_store.path).is_file()
 
@@ -1380,9 +1615,15 @@ async def test_firmware_dismissal_storage_round_trip(coordinator):
 async def test_wac104_coordinator_reads_without_firmware_commands(coordinator):
     from custom_components.netgear_wax.client_wac104 import NetgearWac104Client
     from tests.test_wac104 import make_client, STATUS, HEADER
+
     adapter = make_client(["Model=WAC104\n", STATUS, HEADER + "</table>"])
     assert isinstance(adapter, NetgearWac104Client)
-    adapter._radio_form = AsyncMock(return_value=("/setup.cgi", {"h_enable_ap": "enable", "h_enable_ap_an": "disable"}))
+    adapter._radio_form = AsyncMock(
+        return_value=(
+            "/setup.cgi",
+            {"h_enable_ap": "enable", "h_enable_ap_an": "disable"},
+        )
+    )
     adapter._read_statistics = AsyncMock(return_value={})
     coordinator.client = adapter
     coordinator._device_type = "wac104"
@@ -1397,11 +1638,22 @@ async def test_wac104_coordinator_reads_without_firmware_commands(coordinator):
 
 
 async def test_wac104_constructor_selects_its_client(coordinator):
-    with (patch("custom_components.netgear_wax.async_get_clientsession"),
-          patch("custom_components.netgear_wax.async_create_clientsession"),
-          patch("custom_components.netgear_wax.NetgearWac104Client") as wac,
-          patch("custom_components.netgear_wax.NetgearWaxClient") as wax):
-        entry = NetgearDataUpdateCoordinator(coordinator.hass, "192.0.2.10", 80, "admin", "secret", "test-mac", "wac-entry", device_type="wac104")
+    with (
+        patch("custom_components.netgear_wax.async_get_clientsession"),
+        patch("custom_components.netgear_wax.async_create_clientsession"),
+        patch("custom_components.netgear_wax.NetgearWac104Client") as wac,
+        patch("custom_components.netgear_wax.NetgearWaxClient") as wax,
+    ):
+        entry = NetgearDataUpdateCoordinator(
+            coordinator.hass,
+            "192.0.2.10",
+            80,
+            "admin",
+            "secret",
+            "test-mac",
+            "wac-entry",
+            device_type="wac104",
+        )
     try:
         wac.assert_called_once()
         wax.assert_not_called()
@@ -1411,9 +1663,15 @@ async def test_wac104_constructor_selects_its_client(coordinator):
         await entry.async_shutdown()
 
 
-async def test_wax220_coordinator_uses_its_adapter_without_firmware_commands(coordinator):
+async def test_wax220_coordinator_uses_its_adapter_without_firmware_commands(
+    coordinator,
+):
     from tests.test_wax220 import make_client, LOGIN_JS, STATE_HTML, STATE_JS, CLIENT_JS
-    adapter = make_client(["login", LOGIN_JS, STATE_HTML, STATE_JS, CLIENT_JS], [{"status": 0}, {"wifinets": []}])
+
+    adapter = make_client(
+        ["login", LOGIN_JS, STATE_HTML, STATE_JS, CLIENT_JS],
+        [{"status": 0}, {"wifinets": []}],
+    )
     coordinator.client = adapter
     coordinator._device_type = "wax220"
     adapter.check_for_firmware_updates = AsyncMock()
@@ -1425,11 +1683,22 @@ async def test_wax220_coordinator_uses_its_adapter_without_firmware_commands(coo
 
 
 async def test_wax220_constructor_selects_the_correct_client(coordinator):
-    with (patch("custom_components.netgear_wax.async_get_clientsession"),
-          patch("custom_components.netgear_wax.async_create_clientsession"),
-          patch("custom_components.netgear_wax.NetgearWax220Client") as wax220,
-          patch("custom_components.netgear_wax.NetgearWaxClient") as wax):
-        entry = NetgearDataUpdateCoordinator(coordinator.hass, "192.0.2.10", 443, "admin", "secret", "test-mac", "wax220-entry", device_type="wax220")
+    with (
+        patch("custom_components.netgear_wax.async_get_clientsession"),
+        patch("custom_components.netgear_wax.async_create_clientsession"),
+        patch("custom_components.netgear_wax.NetgearWax220Client") as wax220,
+        patch("custom_components.netgear_wax.NetgearWaxClient") as wax,
+    ):
+        entry = NetgearDataUpdateCoordinator(
+            coordinator.hass,
+            "192.0.2.10",
+            443,
+            "admin",
+            "secret",
+            "test-mac",
+            "wax220-entry",
+            device_type="wax220",
+        )
     try:
         wax220.assert_called_once()
         wax.assert_not_called()
@@ -1438,13 +1707,32 @@ async def test_wax220_constructor_selects_the_correct_client(coordinator):
         await entry.async_shutdown()
 
 
-@pytest.mark.parametrize("family,client_name,model", [("wax214", "NetgearWax214Client", "WAX214"), ("wax214v2", "NetgearWax214V2Client", "WAX214v2")])
-async def test_wax214_revisions_select_correct_adapter(coordinator, family, client_name, model):
-    with (patch("custom_components.netgear_wax.async_get_clientsession"),
-          patch("custom_components.netgear_wax.async_create_clientsession"),
-          patch(f"custom_components.netgear_wax.{client_name}") as factory,
-          patch("custom_components.netgear_wax.NetgearWaxClient") as wax):
-        entry = NetgearDataUpdateCoordinator(coordinator.hass, "192.0.2.10", 443, "admin", "secret", "test-mac", "wax214-entry", device_type=family)
+@pytest.mark.parametrize(
+    "family,client_name,model",
+    [
+        ("wax214", "NetgearWax214Client", "WAX214"),
+        ("wax214v2", "NetgearWax214V2Client", "WAX214v2"),
+    ],
+)
+async def test_wax214_revisions_select_correct_adapter(
+    coordinator, family, client_name, model
+):
+    with (
+        patch("custom_components.netgear_wax.async_get_clientsession"),
+        patch("custom_components.netgear_wax.async_create_clientsession"),
+        patch(f"custom_components.netgear_wax.{client_name}") as factory,
+        patch("custom_components.netgear_wax.NetgearWaxClient") as wax,
+    ):
+        entry = NetgearDataUpdateCoordinator(
+            coordinator.hass,
+            "192.0.2.10",
+            443,
+            "admin",
+            "secret",
+            "test-mac",
+            "wax214-entry",
+            device_type=family,
+        )
     try:
         factory.assert_called_once()
         wax.assert_not_called()
@@ -1456,7 +1744,18 @@ async def test_wax214_revisions_select_correct_adapter(coordinator, family, clie
 
 async def test_original_wax214_coordinator_never_issues_firmware_commands(coordinator):
     from tests.test_wax214 import make_client, response, login_response, STATUS
-    adapter = make_client([response(STATUS), response("[[1, 3, 3, 3]]"), response("[]"), response({"uptime": 123}), response({"wifinets": []}), response({"info": []})], [login_response()])
+
+    adapter = make_client(
+        [
+            response(STATUS),
+            response("[[1, 3, 3, 3]]"),
+            response("[]"),
+            response({"uptime": 123}),
+            response({"wifinets": []}),
+            response({"info": []}),
+        ],
+        [login_response()],
+    )
     coordinator.client = adapter
     coordinator._device_type = "wax214"
     adapter.check_for_firmware_updates = AsyncMock()
@@ -1474,12 +1773,18 @@ async def test_client_presence_platform_is_disabled_by_default(setup_env):
     FakeCoordinator.instances[0].release.set()
     await async_setup_entry(hass, entry)
     assert "device_tracker" not in FakeCoordinator.instances[0].platforms
-    assert all("device_tracker" not in call.args[1] for call in hass.config_entries.async_forward_entry_setups.call_args_list)
+    assert all(
+        "device_tracker" not in call.args[1]
+        for call in hass.config_entries.async_forward_entry_setups.call_args_list
+    )
 
 
-async def test_presence_receives_only_fresh_client_lists_and_explicit_failures(coordinator, client):
+async def test_presence_receives_only_fresh_client_lists_and_explicit_failures(
+    coordinator, client
+):
     from custom_components.netgear_wax.const import DATA_PRESENCE
     from tests.test_presence import client as wireless_client
+
     manager = Mock()
     coordinator.hass.data.setdefault(DOMAIN, {})[DATA_PRESENCE] = manager
     client.check_for_firmware_updates = AsyncMock()
@@ -1509,13 +1814,23 @@ async def test_presence_receives_only_fresh_client_lists_and_explicit_failures(c
     manager.update_source.assert_called_once_with(coordinator, False)
 
 
-async def test_wac104_statistic_entities_use_correct_units_and_missing_data(coordinator):
+async def test_wac104_statistic_entities_use_correct_units_and_missing_data(
+    coordinator,
+):
     from custom_components.netgear_wax.client import InterfaceStatistics
     from custom_components.netgear_wax.sensor import NetgearInterfaceStatisticSensor
     from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
-    coordinator._state = DeviceState(device_name="WAC104", interface_stats={"lan": InterfaceStatistics(100, 200, 10.5, 20)})
-    packets = NetgearInterfaceStatisticSensor(coordinator, SimpleNamespace(), "lan", "tx_packets")
-    rate = NetgearInterfaceStatisticSensor(coordinator, SimpleNamespace(), "lan", "rx_rate")
+
+    coordinator._state = DeviceState(
+        device_name="WAC104",
+        interface_stats={"lan": InterfaceStatistics(100, 200, 10.5, 20)},
+    )
+    packets = NetgearInterfaceStatisticSensor(
+        coordinator, SimpleNamespace(), "lan", "tx_packets"
+    )
+    rate = NetgearInterfaceStatisticSensor(
+        coordinator, SimpleNamespace(), "lan", "rx_rate"
+    )
     assert packets.native_value == 100
     assert packets.native_unit_of_measurement == "packets"
     assert packets.state_class == SensorStateClass.TOTAL_INCREASING
@@ -1528,7 +1843,9 @@ async def test_wac104_statistic_entities_use_correct_units_and_missing_data(coor
     assert packets.native_value is None
 
 
-async def test_repeated_shutdown_unsubscribes_notifications_once(coordinator, client, caplog):
+async def test_repeated_shutdown_unsubscribes_notifications_once(
+    coordinator, client, caplog
+):
     unsubscribe = Mock(wraps=coordinator._unsub_notifications)
     coordinator._unsub_notifications = unsubscribe
     await coordinator.async_shutdown()
@@ -1539,6 +1856,7 @@ async def test_repeated_shutdown_unsubscribes_notifications_once(coordinator, cl
 
 async def test_device_info_includes_serial_number(coordinator, client):
     from custom_components.netgear_wax.entity import NetgearBaseEntity
+
     coordinator._state = DeviceState(serial_number="test-serial")
     entity = NetgearBaseEntity(coordinator, SimpleNamespace(entry_id="entry"))
     assert entity.device_info["serial_number"] == "test-serial"
@@ -1547,8 +1865,19 @@ async def test_device_info_includes_serial_number(coordinator, client):
 async def test_read_only_session_survives_shutdown_until_logout(coordinator):
     """Pending setup retries own the session until the coordinator is stopped."""
     session = Mock()
-    with patch("custom_components.netgear_wax.async_create_clientsession", return_value=session) as factory:
-        entry = NetgearDataUpdateCoordinator(coordinator.hass, "ap.example", 443, "admin", "secret", "mac", "readonly-session", device_type="wax214v2")
+    with patch(
+        "custom_components.netgear_wax.async_create_clientsession", return_value=session
+    ) as factory:
+        entry = NetgearDataUpdateCoordinator(
+            coordinator.hass,
+            "ap.example",
+            443,
+            "admin",
+            "secret",
+            "mac",
+            "readonly-session",
+            device_type="wax214v2",
+        )
     assert factory.call_args.kwargs["auto_cleanup"] is False
     assert isinstance(factory.call_args.kwargs["cookie_jar"], aiohttp.DummyCookieJar)
     entry.client.async_logout = AsyncMock()

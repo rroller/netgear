@@ -1,8 +1,12 @@
 """Binary sensor platform for netgear_wax."""
+
 import logging
 from typing import List
 
-from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
+from homeassistant.components.binary_sensor import (
+    BinarySensorDeviceClass,
+    BinarySensorEntity,
+)
 from homeassistant.core import HomeAssistant
 
 from . import NetgearDataUpdateCoordinator
@@ -20,27 +24,56 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
     sensors: List[BinarySensorEntity] = []
 
     if getattr(coordinator.client, "supports_extender_metrics", False):
-        radio = lambda band, key: (lambda m: (m.get("radios", {}).get(band) or {}).get(key))
+        radio = lambda band, key: (
+            lambda m: (m.get("radios", {}).get(band) or {}).get(key)
+        )
         for band in ("2.4GHz", "5GHz"):
-            sensors.extend([
-                NetgearExtenderBinarySensor(coordinator, entry, f"{band} uplink", radio(band, "uplink_connected"),
-                                            BinarySensorDeviceClass.CONNECTIVITY),
-                NetgearExtenderBinarySensor(coordinator, entry, f"{band} wifi", radio(band, "broadcasting"), None),
-                NetgearExtenderBinarySensor(coordinator, entry, f"{band} guest network", radio(band, "guest_enabled"), None),
-            ])
+            sensors.extend(
+                [
+                    NetgearExtenderBinarySensor(
+                        coordinator,
+                        entry,
+                        f"{band} uplink",
+                        radio(band, "uplink_connected"),
+                        BinarySensorDeviceClass.CONNECTIVITY,
+                    ),
+                    NetgearExtenderBinarySensor(
+                        coordinator,
+                        entry,
+                        f"{band} wifi",
+                        radio(band, "broadcasting"),
+                        None,
+                    ),
+                    NetgearExtenderBinarySensor(
+                        coordinator,
+                        entry,
+                        f"{band} guest network",
+                        radio(band, "guest_enabled"),
+                        None,
+                    ),
+                ]
+            )
         access = lambda who: (lambda m: (m.get("access_control") or {}).get(who))
-        sensors.extend([
-            NetgearExtenderBinarySensor(coordinator, entry, "Access control", access("main"), None),
-            NetgearExtenderBinarySensor(coordinator, entry, "Guest access control", access("guest"), None),
-        ])
+        sensors.extend(
+            [
+                NetgearExtenderBinarySensor(
+                    coordinator, entry, "Access control", access("main"), None
+                ),
+                NetgearExtenderBinarySensor(
+                    coordinator, entry, "Guest access control", access("guest"), None
+                ),
+            ]
+        )
 
     async_add_devices(sensors)
 
 
 class NetgearBinarySensor(NetgearBaseEntity, BinarySensorEntity):
-    """ netgear_wax binary_sensor """
+    """netgear_wax binary_sensor"""
 
-    def __init__(self, coordinator: NetgearDataUpdateCoordinator, config_entry, sensor_type: str):
+    def __init__(
+        self, coordinator: NetgearDataUpdateCoordinator, config_entry, sensor_type: str
+    ):
         NetgearBaseEntity.__init__(self, coordinator, config_entry)
         BinarySensorEntity.__init__(self)
         self._coordinator = coordinator

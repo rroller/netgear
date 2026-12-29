@@ -147,22 +147,34 @@ def parse_networks(result):
     if not isinstance(wifinets, list):
         return networks
     for radio in wifinets:
-        if not isinstance(radio, dict) or radio.get("opmode") not in _AP_MODES or not radio.get("device"):
+        if (
+            not isinstance(radio, dict)
+            or radio.get("opmode") not in _AP_MODES
+            or not radio.get("device")
+        ):
             continue
         label = _band_label(radio)
         if label is None:
             continue
         for network in radio.get("networks") or []:
-            if (not isinstance(network, dict) or str(network.get("up")).lower() != "true"
-                    or network.get("bssid") == _ZERO_BSSID or not network.get("ssid")
-                    or str(network.get("nawds")) == "1"):
+            if (
+                not isinstance(network, dict)
+                or str(network.get("up")).lower() != "true"
+                or network.get("bssid") == _ZERO_BSSID
+                or not network.get("ssid")
+                or str(network.get("nawds")) == "1"
+            ):
                 continue
             slot, ifname = network.get("networkname"), network.get("ifname")
             if not isinstance(slot, str) or not slot or not valid_interface(ifname):
                 continue
             associations = network.get("assoclist")
-            networks[slot] = {"ssid": network["ssid"], "band": label, "ifname": ifname,
-                              "clients": len(associations) if isinstance(associations, dict) else 0}
+            networks[slot] = {
+                "ssid": network["ssid"],
+                "band": label,
+                "ifname": ifname,
+                "clients": len(associations) if isinstance(associations, dict) else 0,
+            }
     return networks
 
 
@@ -178,19 +190,35 @@ def parse_radios_and_clients(result):
     if not isinstance(wifinets, list):
         return radios, clients
     for radio in wifinets:
-        if not isinstance(radio, dict) or radio.get("opmode") not in _AP_MODES or not radio.get("device"):
+        if (
+            not isinstance(radio, dict)
+            or radio.get("opmode") not in _AP_MODES
+            or not radio.get("device")
+        ):
             continue
         label = _band_label(radio)
         if label is None:
             continue
-        info = radios.setdefault(label, {"device": radio.get("device"), "channel": _to_int(radio.get("channel")),
-                                          "noise": None, "tx_power": None, "clients": 0,
-                                          "bandwidth_mhz": _bandwidth_mhz(radio.get("htmode")),
-                                          "wifi_mode": radio.get("hwmode") or None})
+        info = radios.setdefault(
+            label,
+            {
+                "device": radio.get("device"),
+                "channel": _to_int(radio.get("channel")),
+                "noise": None,
+                "tx_power": None,
+                "clients": 0,
+                "bandwidth_mhz": _bandwidth_mhz(radio.get("htmode")),
+                "wifi_mode": radio.get("hwmode") or None,
+            },
+        )
         for network in radio.get("networks") or []:
-            if (not isinstance(network, dict) or str(network.get("up")).lower() != "true"
-                    or network.get("bssid") == _ZERO_BSSID or not network.get("ssid")
-                    or str(network.get("nawds")) == "1"):
+            if (
+                not isinstance(network, dict)
+                or str(network.get("up")).lower() != "true"
+                or network.get("bssid") == _ZERO_BSSID
+                or not network.get("ssid")
+                or str(network.get("nawds")) == "1"
+            ):
                 continue
             noise = _to_int(network.get("noise"))
             if info["noise"] is None and noise not in (None, 0):
@@ -246,5 +274,10 @@ def led_form(leds, name, on):
     """
     state = {**leds, name: bool(on)}
     value = lambda led: "0" if state[led] else "1"
-    return {"led_power": value("power"), "led_other": "0", "led_lan_1": value("lan_1"),
-            "led_wlan24": value("wlan24"), "led_wlan5": value("wlan5")}
+    return {
+        "led_power": value("power"),
+        "led_other": "0",
+        "led_lan_1": value("lan_1"),
+        "led_wlan24": value("wlan24"),
+        "led_wlan5": value("wlan5"),
+    }
