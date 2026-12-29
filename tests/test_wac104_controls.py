@@ -1,4 +1,5 @@
 """Synthetic WAC104 forms and responses matching inspected V1.0.4.21 UI."""
+
 import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -12,7 +13,7 @@ from custom_components.netgear_wax.wac104_forms import Forms
 
 pytestmark = pytest.mark.asyncio
 SID = "session-secret"
-RADIO = '''<form method="POST" action="setup.cgi?sid=session-secret">
+RADIO = """<form method="POST" action="setup.cgi?sid=session-secret">
 <input type="hidden" name="h_enable_ap" value="enable">
 <input type="hidden" name="h_enable_ap_an" value="disable">
 <input type="checkbox" name="enable_ap" value="enable_ap">
@@ -24,25 +25,27 @@ RADIO = '''<form method="POST" action="setup.cgi?sid=session-secret">
 <input type="hidden" name="this_file" value="WLG_dualband_adv.htm">
 <input type="hidden" name="next_file" value="WLG_dualband_adv.htm">
 <input type="hidden" name="todo" value="save"><input type="hidden" name="save_only" value="sss">
-<input type="hidden" name="SID" value="session-secret"></form>'''
+<input type="hidden" name="SID" value="session-secret"></form>"""
 UPGRADE = '<form action="setup.cgi?sid=session-secret"><input type="hidden" name="SID" value="session-secret"></form>'
-OFFER = '''<form method="POST" action="setup.cgi?sid=session-secret"><table>
+OFFER = """<form method="POST" action="setup.cgi?sid=session-secret"><table>
 <tr><td languageCode="826">New version</td><td>V1.0.4.22</td></tr></table>
 <input type="hidden" name="todo" value="upgrade_img"><input type="hidden" name="this_file" value="VER_fw_found.htm">
-<input type="hidden" name="SID" value="session-secret"></form>'''
+<input type="hidden" name="SID" value="session-secret"></form>"""
 CHECK = '<form><input type="hidden" name="this_file" value="VER_check.htm"></form>'
-STATS = '''<table id="SystemStatus"><tr><td languageCode="145">Port</td><td languageCode="643">Status</td>
+STATS = """<table id="SystemStatus"><tr><td languageCode="145">Port</td><td languageCode="643">Status</td>
 <td languageCode="644">TX packets</td><td languageCode="645">RX packets</td><td languageCode="646">Collisions</td>
 <td languageCode="647">TX B/s</td><td languageCode="648">RX B/s</td><td languageCode="649">Uptime</td></tr>
 <tr><td>LAN1</td><td>Up</td><td>1,000</td><td>2000</td><td>0</td><td>12.5</td><td>25</td><td>1h</td></tr>
 <tr><td>LAN2</td><td>Down</td><td>0</td></tr>
 <tr><td>2.4G WLAN b/g/n</td><td>Up</td><td>30</td><td>40</td><td>0</td><td>5</td><td>6</td><td>1h</td></tr>
-<tr><td>5G WLAN ac</td><td>Up</td><td>50</td><td>60</td><td>0</td><td>7</td><td>8</td><td>1h</td></tr></table>'''
+<tr><td>5G WLAN ac</td><td>Up</td><td>50</td><td>60</td><td>0</td><td>7</td><td>8</td><td>1h</td></tr></table>"""
 
 
 def make_client():
     client = NetgearWac104Client("admin", "private-password", "192.0.2.10", 80, Mock())
-    client._verify_control_identity = AsyncMock()  # Command-format tests isolate the separate identity guard.
+    client._verify_control_identity = (
+        AsyncMock()
+    )  # Command-format tests isolate the separate identity guard.
     return client
 
 
@@ -58,8 +61,19 @@ async def test_radio_read_names_and_state():
 
 async def test_radio_write_preserves_other_band_and_form_settings():
     client = make_client()
-    client._get = AsyncMock(side_effect=[RADIO, RADIO, RADIO.replace('name="h_enable_ap" value="enable"', 'name="h_enable_ap" value="disable"')])
-    client._request = AsyncMock(return_value='<script>location.href="update_setting.htm"</script>')
+    client._get = AsyncMock(
+        side_effect=[
+            RADIO,
+            RADIO,
+            RADIO.replace(
+                'name="h_enable_ap" value="enable"',
+                'name="h_enable_ap" value="disable"',
+            ),
+        ]
+    )
+    client._request = AsyncMock(
+        return_value='<script>location.href="update_setting.htm"</script>'
+    )
     radio = (await client.async_get_ssids())[0]
     await client.async_enable_ssid([radio], False)
     client._request.assert_awaited_once()
@@ -88,7 +102,18 @@ async def test_radio_change_is_not_resent_on_timeout():
     client._request.assert_awaited_once()
 
 
-@pytest.mark.parametrize("document", [RADIO.replace(SID, "@SID#"), RADIO.replace("setup.cgi?sid=session-secret", "http://foreign.example/setup.cgi"), RADIO.replace('name="h_enable_ap" value="enable"', 'name="h_enable_ap" value="unknown"')])
+@pytest.mark.parametrize(
+    "document",
+    [
+        RADIO.replace(SID, "@SID#"),
+        RADIO.replace(
+            "setup.cgi?sid=session-secret", "http://foreign.example/setup.cgi"
+        ),
+        RADIO.replace(
+            'name="h_enable_ap" value="enable"', 'name="h_enable_ap" value="unknown"'
+        ),
+    ],
+)
 async def test_invalid_radio_forms_cannot_be_posted(document):
     client = make_client()
     client._get = AsyncMock(return_value=document)
@@ -101,7 +126,9 @@ async def test_invalid_radio_forms_cannot_be_posted(document):
 async def test_reboot_command_uses_sid_and_is_sent_once():
     client = make_client()
     client._get = AsyncMock(return_value=UPGRADE)
-    client._request = AsyncMock(return_value='<script>location.href="reboot_pg.htm"</script>')
+    client._request = AsyncMock(
+        return_value='<script>location.href="reboot_pg.htm"</script>'
+    )
     await client.async_reboot()
     fields = client._request.call_args.kwargs["data"]
     assert fields == {"SID": SID, "todo": "reboot", "next_file": "reboot_pg.htm"}
@@ -128,7 +155,9 @@ async def test_firmware_check_reads_offer_and_does_not_install():
     client = make_client()
     client._get = AsyncMock(side_effect=[UPGRADE, "VER_fw_found.htm", OFFER])
     client._request = AsyncMock(return_value=CHECK)
-    with patch("custom_components.netgear_wax.client_wac104.asyncio.sleep", new=AsyncMock()):
+    with patch(
+        "custom_components.netgear_wax.client_wac104.asyncio.sleep", new=AsyncMock()
+    ):
         await client.check_for_firmware_updates()
     assert client._firmware_available is True
     assert client._firmware_latest == "V1.0.4.22"
@@ -151,20 +180,45 @@ async def test_no_update_and_check_errors_are_distinct():
 
 
 @pytest.mark.parametrize("status_unavailable", [False, True])
-async def test_install_posts_advertised_offer_once_and_verifies_same_device_version(status_unavailable):
+async def test_install_posts_advertised_offer_once_and_verifies_same_device_version(
+    status_unavailable,
+):
     client = make_client()
-    client._get = AsyncMock(side_effect=[UPGRADE, OFFER, OFFER, "CheckNewFW_upgrade_writing.htm", "writing progress"])
+    client._get = AsyncMock(
+        side_effect=[
+            UPGRADE,
+            OFFER,
+            OFFER,
+            "CheckNewFW_upgrade_writing.htm",
+            "writing progress",
+        ]
+    )
     client._request = AsyncMock(side_effect=["VER_fw_found.htm", "downloading"])
     old = DeviceState(mac_address="00:11:22:33:44:55", firmware_version="V1.0.4.21")
     new = DeviceState(mac_address=old.mac_address, firmware_version="V1.0.4.22")
-    client.async_get_state = AsyncMock(side_effect=[old, ValueError("AP status is temporarily unavailable") if status_unavailable else old, new])
-    with patch("custom_components.netgear_wax.client_wac104.asyncio.sleep", new=AsyncMock()):
+    client.async_get_state = AsyncMock(
+        side_effect=[
+            old,
+            (
+                ValueError("AP status is temporarily unavailable")
+                if status_unavailable
+                else old
+            ),
+            new,
+        ]
+    )
+    with patch(
+        "custom_components.netgear_wax.client_wac104.asyncio.sleep", new=AsyncMock()
+    ):
         await client.async_install_firmware("1.0.4.22")
     writes = [call for call in client._request.call_args_list if "data" in call.kwargs]
     assert len(writes) == 1
     assert writes[0].kwargs["data"]["todo"] == "upgrade_img"
     assert writes[0].kwargs["data"]["SID"] == SID
-    assert any(call.args[0] == "/CheckNewFW_upgrade_writing.htm" for call in client._get.call_args_list)
+    assert any(
+        call.args[0] == "/CheckNewFW_upgrade_writing.htm"
+        for call in client._get.call_args_list
+    )
     assert client._firmware_available is False
     assert not client.firmware_install_in_progress
 
@@ -179,7 +233,14 @@ async def test_changed_firmware_offer_is_not_installed():
     assert not client.firmware_install_in_progress
 
 
-@pytest.mark.parametrize("page", ["http://foreign.example/firmware", "/setup.cgi?todo=restore_default", "unexpected"])
+@pytest.mark.parametrize(
+    "page",
+    [
+        "http://foreign.example/firmware",
+        "/setup.cgi?todo=restore_default",
+        "unexpected",
+    ],
+)
 async def test_progress_pages_are_allowlisted(page):
     with pytest.raises(ValueError, match="unexpected"):
         NetgearWac104Client._firmware_page(page)
@@ -199,7 +260,10 @@ async def test_statistics_are_packets_and_rates_not_byte_totals():
 
 async def test_upload_form_is_not_mistaken_for_session_command_form():
     client = make_client()
-    document = UPGRADE + '<form action="upgrade_flash.cgi"><input type="file" name="mtenFWUpload"><input type="hidden" name="SID" value="upload-token"></form>'
+    document = (
+        UPGRADE
+        + '<form action="upgrade_flash.cgi"><input type="file" name="mtenFWUpload"><input type="hidden" name="SID" value="upload-token"></form>'
+    )
     action, fields = client._session_form(document)
     assert action == "/setup.cgi?sid=session-secret"
     assert fields == {"SID": SID}
@@ -214,22 +278,33 @@ async def test_unavailable_new_radio_page_does_not_break_basic_monitoring():
 async def test_control_identity_guard_rejects_changed_device():
     client = make_client()
     client._state = DeviceState(mac_address="00:11:22:33:44:55")
-    client.async_get_state = AsyncMock(return_value=DeviceState(mac_address="11:22:33:44:55:66"))
+    client.async_get_state = AsyncMock(
+        return_value=DeviceState(mac_address="11:22:33:44:55:66")
+    )
     with pytest.raises(ValueError, match="different device"):
         await NetgearWac104Client._verify_control_identity(client)
 
 
 async def test_form_fields_do_not_merge_across_different_forms():
     with pytest.raises(ValueError, match="missing or ambiguous"):
-        Forms('<form action="setup.cgi"><input name="SID" value="one"></form><form action="setup.cgi"><input name="todo" value="reboot"></form>').select({"SID", "todo"})
+        Forms(
+            '<form action="setup.cgi"><input name="SID" value="one"></form><form action="setup.cgi"><input name="todo" value="reboot"></form>'
+        ).select({"SID", "todo"})
 
 
 async def test_cancelled_upgrade_keeps_write_guard_until_confirmation():
     client = make_client()
     client._get = AsyncMock(side_effect=[UPGRADE, OFFER, OFFER])
     client._request = AsyncMock(side_effect=["VER_fw_found.htm", "downloading"])
-    client.async_get_state = AsyncMock(return_value=DeviceState(mac_address="00:11:22:33:44:55", firmware_version="V1.0.4.21"))
-    with patch("custom_components.netgear_wax.client_wac104.asyncio.sleep", new=AsyncMock(side_effect=asyncio.CancelledError)):
+    client.async_get_state = AsyncMock(
+        return_value=DeviceState(
+            mac_address="00:11:22:33:44:55", firmware_version="V1.0.4.21"
+        )
+    )
+    with patch(
+        "custom_components.netgear_wax.client_wac104.asyncio.sleep",
+        new=AsyncMock(side_effect=asyncio.CancelledError),
+    ):
         with pytest.raises(asyncio.CancelledError):
             await client.async_install_firmware("1.0.4.22")
     assert client.firmware_install_in_progress

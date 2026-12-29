@@ -8,7 +8,7 @@ jobs:
     runs-on: "ubuntu-latest"
     name: Validate
     steps:
-        - uses: "actions/checkout@v2"
+        - uses: "actions/checkout@v7.0.1"
 
         - name: HACS validation
           uses: "hacs/action@main"
@@ -22,12 +22,12 @@ jobs:
     runs-on: "ubuntu-latest"
     name: Check style formatting
     steps:
-        - uses: "actions/checkout@v2"
-        - uses: "actions/setup-python@v1"
+        - uses: "actions/checkout@v7.0.1"
+        - uses: "actions/setup-python@v7.1.0"
           with:
-            python-version: "3.x"
-        - run: python3 -m pip install black
-        - run: black .
+            python-version: "3.14"
+        - run: python3 -m pip install -r requirements_format.txt
+        - run: black --check --target-version py312 .
 
   tests:
     runs-on: "ubuntu-latest"
@@ -35,17 +35,17 @@ jobs:
     strategy:
       matrix:
         include:
-          - ha: "2025.1"
+          - ha: "2025.1.2"
             python: "3.13"
-            requirements: "-r requirements_test.txt"
-          - ha: "2026.11.1"
+            requirements: "-r requirements_test.txt homeassistant==2025.1.2"
+          - ha: "current"
             python: "3.14"
-            requirements: "homeassistant==2026.11.1 pytest pytest-asyncio pytest-cov pytest-timeout pytest-xdist"
+            requirements: "-r .github/current/requirements.txt -r requirements_pytest.txt"
     steps:
       - name: Check out code from GitHub
-        uses: "actions/checkout@v2"
+        uses: "actions/checkout@v7.0.1"
       - name: Setup Python
-        uses: "actions/setup-python@v5"
+        uses: "actions/setup-python@v7.1.0"
         with:
           python-version: ${{ matrix.python }}
       - name: Install requirements

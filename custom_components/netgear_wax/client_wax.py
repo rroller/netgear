@@ -1,4 +1,5 @@
 """Netgear API Client."""
+
 import json
 import asyncio
 import logging
@@ -29,9 +30,16 @@ FIRMWARE_PROGRESS_INTERVAL = 5
 
 
 class NetgearWaxClient(NetgearClient):
-    """ NetgearWaxClient is the client for accessing Netgear WAX access points """
+    """NetgearWaxClient is the client for accessing Netgear WAX access points"""
 
-    def __init__(self, username: str, password: str, address: str, port: int, session: aiohttp.ClientSession) -> None:
+    def __init__(
+        self,
+        username: str,
+        password: str,
+        address: str,
+        port: int,
+        session: aiohttp.ClientSession,
+    ) -> None:
         super().__init__()
         self._username = username
         self._password = password
@@ -48,7 +56,7 @@ class NetgearWaxClient(NetgearClient):
         _LOGGER.debug("Creating client with username %s", username)
 
     async def async_login(self):
-        """ async_login sets the lhttpdsid and security token which are needed to issues requests """
+        """async_login sets the lhttpdsid and security token which are needed to issues requests"""
         _LOGGER.debug("Logging in with username %s", self._username)
 
         # Older firmware supplies the session cookie before authentication.
@@ -58,19 +66,34 @@ class NetgearWaxClient(NetgearClient):
         if lhttpdsid is None:
             _LOGGER.debug(
                 "No lhttpdsid on GET / (status %s, cookie names %s)",
-                response.status, self.cookie_names(response),
+                response.status,
+                self.cookie_names(response),
             )
 
         # Login step 2 - Get security token
-        data = json.dumps({"system": {"basicSettings": {"adminName": self._username, "adminPasswd": self._password}}})
-        response = await self._session.post(url=self._base_url + "/socketCommunication", data=data,
-                                            cookies={"lhttpdsid": lhttpdsid} if lhttpdsid else None)
+        data = json.dumps(
+            {
+                "system": {
+                    "basicSettings": {
+                        "adminName": self._username,
+                        "adminPasswd": self._password,
+                    }
+                }
+            }
+        )
+        response = await self._session.post(
+            url=self._base_url + "/socketCommunication",
+            data=data,
+            cookies={"lhttpdsid": lhttpdsid} if lhttpdsid else None,
+        )
         if response.status in (401, 403):
             raise NetgearAuthenticationError("Access point rejected login")
         response.raise_for_status()
         if not response.headers.get("security"):
             result = json.loads(await response.text())
-            if isinstance(result, dict) and str(result.get("data", {}).get("err_code")) in ("26", "27"):
+            if isinstance(result, dict) and str(
+                result.get("data", {}).get("err_code")
+            ) in ("26", "27"):
                 raise NetgearAuthenticationError("Access point rejected login")
 
         # New firmware may issue or rotate the cookie only after login.
@@ -78,7 +101,8 @@ class NetgearWaxClient(NetgearClient):
         if lhttpdsid is None:
             _LOGGER.debug(
                 "No lhttpdsid on login POST (status %s, cookie names %s)",
-                response.status, self.cookie_names(response),
+                response.status,
+                self.cookie_names(response),
             )
             raise ValueError("Login response did not include an lhttpdsid cookie")
 
@@ -111,15 +135,21 @@ class NetgearWaxClient(NetgearClient):
         self._security_token = ""
 
     async def async_logout(self):
-        """ async_logout issues a log out action for the currently auth session"""
+        """async_logout issues a log out action for the currently auth session"""
         _LOGGER.debug("Logging out with username %s", self._username)
         data = json.dumps({self._username: self._username})
-        response = await self._session.post(url=self._base_url + "/logout", data=data,
-                                            cookies=self.get_auth_cookie(), headers=self.get_auth_header())
+        response = await self._session.post(
+            url=self._base_url + "/logout",
+            data=data,
+            cookies=self.get_auth_cookie(),
+            headers=self.get_auth_header(),
+        )
         response.raise_for_status()
 
-    async def async_get_state(self, check_firmware: Optional[bool] = False) -> DeviceState:
-        """ async_get_state gets the current state from the access point (mac address, name, firmware, etc) """
+    async def async_get_state(
+        self, check_firmware: Optional[bool] = False
+    ) -> DeviceState:
+        """async_get_state gets the current state from the access point (mac address, name, firmware, etc)"""
         data = deepcopy(STATE_REQUEST_DATA)
 
         check_connectivity = (
@@ -133,10 +163,7 @@ class NetgearWaxClient(NetgearClient):
 
         if check_firmware:
             system_data = data["system"]
-            system_data["FwUpdate"] = {
-                    "ImageAvailable": "",
-                    "ImageVersion": ""
-            }
+            system_data["FwUpdate"] = {"ImageAvailable": "", "ImageVersion": ""}
 
         request_data = json.dumps(data)
 
@@ -148,7 +175,9 @@ class NetgearWaxClient(NetgearClient):
 
         state = DeviceState()
         info = monitor.get("DeviceInfo")
-        state.uptime_seconds = parse_uptime(info.get("UpTime")) if isinstance(info, dict) else None
+        state.uptime_seconds = (
+            parse_uptime(info.get("UpTime")) if isinstance(info, dict) else None
+        )
         state.firmware_version = monitor["sysVersion"]
         state.device_name = result["system"]["basicSettings"]["apName"]
         state.model = monitor["productId"]
@@ -176,8 +205,13 @@ class NetgearWaxClient(NetgearClient):
             for lan in ["lan", "wlan0", "wlan1", "wlan2"]:
                 if lan in stats:
                     state.stats[lan] = Stat(
-                        safe_cast(stats[lan]["channelUtil"], int, 0) if "channelUtil" in stats[lan] else 0,
-                        parse_human_string(stats[lan]["traffic"]))
+                        (
+                            safe_cast(stats[lan]["channelUtil"], int, 0)
+                            if "channelUtil" in stats[lan]
+                            else 0
+                        ),
+                        parse_human_string(stats[lan]["traffic"]),
+                    )
 
         return state
 
@@ -185,8 +219,10 @@ class NetgearWaxClient(NetgearClient):
     # {"SSID3":{"wlan0":{"vap1":{"vapProfileStatus":"1", "ssid":"AT&T"}},
     #           "wlan1":{"vap1":{"vapProfileStatus":"1", "ssid":"AT&T"}}}}}}}}
     async def async_get_ssids(self) -> List[Ssid]:
-        """ async_get_ssids gets the SSIDs from the access point. Returns a list of ssid"""
-        data = json.dumps({"system": {"wlanSettings": {"wlanSettingTable": {"ssidGetDetails": ""}}}})
+        """async_get_ssids gets the SSIDs from the access point. Returns a list of ssid"""
+        data = json.dumps(
+            {"system": {"wlanSettings": {"wlanSettingTable": {"ssidGetDetails": ""}}}}
+        )
         result = await self.async_post(data)
         details = result["system"]["wlanSettings"]["wlanSettingTable"]["ssidGetDetails"]
 
@@ -195,11 +231,15 @@ class NetgearWaxClient(NetgearClient):
             for i in range(4):
                 wlan_id = "wlan" + str(i)
                 if wlan_id in ssid_value:
-                    ssids.extend(self.load_wlan(ssid_index, wlan_id, ssid_value[wlan_id]))
+                    ssids.extend(
+                        self.load_wlan(ssid_index, wlan_id, ssid_value[wlan_id])
+                    )
 
         return ssids
 
-    async def async_get_wireless_clients(self, radios: List[str]) -> List[WirelessClient]:
+    async def async_get_wireless_clients(
+        self, radios: List[str]
+    ) -> List[WirelessClient]:
         """Return clients currently associated with each supplied wireless radio.
 
         ``optCliList`` is the endpoint used by the access point's Connected
@@ -244,7 +284,7 @@ class NetgearWaxClient(NetgearClient):
         return clients
 
     async def async_enable_ssid(self, ssids: List[Ssid], enable: bool):
-        """ async_enable_ssid will turn an ssid on or off. All supplied ssids but be the same ssid, but there
+        """async_enable_ssid will turn an ssid on or off. All supplied ssids but be the same ssid, but there
         can be more than one, for example 2.5 GHz and 5.0 GHz"""
         if len(ssids) == 0:
             _LOGGER.warning("No ssids supplied")
@@ -255,16 +295,26 @@ class NetgearWaxClient(NetgearClient):
         details = {}
 
         for ssid in ssids:
-            details[ssid.wlan_id] = {ssid.vap: {"vapProfileStatus": status, "ssid": ssid.ssid}}
+            details[ssid.wlan_id] = {
+                ssid.vap: {"vapProfileStatus": status, "ssid": ssid.ssid}
+            }
 
-        data = json.dumps({"system": {"wlanSettings": {"wlanSettingTable": {"ssidSetDetails": {ssid_id: details}}}}})
+        data = json.dumps(
+            {
+                "system": {
+                    "wlanSettings": {
+                        "wlanSettingTable": {"ssidSetDetails": {ssid_id: details}}
+                    }
+                }
+            }
+        )
 
         _LOGGER.debug("Setting SSID '%s' enabled state to %s", ssids[0].ssid, enable)
         result = await self.async_post(data)
         _LOGGER.debug("result=%s", result)
 
     async def check_for_firmware_updates(self):
-        """ check_for_firmware_updates tells the device to check for firmware updates"""
+        """check_for_firmware_updates tells the device to check for firmware updates"""
         _LOGGER.debug("Checking for firmware updates")
         data = json.dumps({"method": 5, "upgradeCheck": 0})
         await self.async_post(data, path="/LogFile")
@@ -284,12 +334,18 @@ class NetgearWaxClient(NetgearClient):
                 state = await self.async_get_state(check_firmware=True)
                 target = (state.firmware_latest_version or "").strip().lstrip("Vv")
                 if not state.firmware_update_available or not target:
-                    raise ValueError("The access point does not report an available firmware version")
+                    raise ValueError(
+                        "The access point does not report an available firmware version"
+                    )
                 if target != expected_version.strip().lstrip("Vv"):
-                    raise ValueError("The available firmware version changed; refresh before installing")
+                    raise ValueError(
+                        "The available firmware version changed; refresh before installing"
+                    )
                 # Method 5 only checks. Method 7 downloads, flashes and reboots.
                 # Never retry this command on a connection error or timeout.
-                await self.async_post(json.dumps({"method": 7, "fwUpgrade": 0}), path="/LogFile")
+                await self.async_post(
+                    json.dumps({"method": 7, "fwUpgrade": 0}), path="/LogFile"
+                )
                 await self._async_wait_for_firmware(target)
         except TimeoutError as error:
             raise ValueError(
@@ -329,7 +385,9 @@ class NetgearWaxClient(NetgearClient):
                     if percent in errors:
                         raise ValueError(errors[percent])
                     if not 0 <= percent <= 100:
-                        raise ValueError(f"Unexpected firmware progress status {percent}")
+                        raise ValueError(
+                            f"Unexpected firmware progress status {percent}"
+                        )
                     if percent == 100:
                         phase += 1
             if phase >= 1 or disconnected:
@@ -372,8 +430,10 @@ class NetgearWaxClient(NetgearClient):
 
         for attempt in range(2):
             response = await self._session.post(
-                url=self._base_url + path, data=data,
-                cookies=self.get_auth_cookie(), headers=self.get_auth_header(),
+                url=self._base_url + path,
+                data=data,
+                cookies=self.get_auth_cookie(),
+                headers=self.get_auth_header(),
             )
             if response.status == 401 and attempt == 0:
                 response.release()
@@ -388,9 +448,13 @@ class NetgearWaxClient(NetgearClient):
                 await self.async_login()
                 continue
             if status == "100":
-                raise NetgearAuthenticationError(f"Netgear request to {path} failed with status {status}")
+                raise NetgearAuthenticationError(
+                    f"Netgear request to {path} failed with status {status}"
+                )
             if status != "0":
-                raise ValueError(f"Netgear request to {path} failed with status {status}")
+                raise ValueError(
+                    f"Netgear request to {path} failed with status {status}"
+                )
             return result
 
     def get_auth_cookie(self) -> dict:
@@ -410,10 +474,13 @@ class NetgearWaxClient(NetgearClient):
     @classmethod
     def cookie_names(cls, response: ClientResponse) -> List[str]:
         """Return cookie names from the response chain without their values."""
-        return sorted({
-            name for item in (*response.history, response)
-            for name in cls.get_cookies(item)
-        })
+        return sorted(
+            {
+                name
+                for item in (*response.history, response)
+                for name in cls.get_cookies(item)
+            }
+        )
 
     @staticmethod
     def get_cookies(response: ClientResponse) -> dict:

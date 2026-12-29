@@ -10,13 +10,17 @@ from html import unescape
 from typing import NamedTuple
 
 _CHANGE_LIST = re.compile(r'<div class="uci-change-list">(.*?)</div>', re.S)
-_ENTRY = re.compile(r"<ins>\s*([A-Za-z0-9_.]+)\s*=\s*<strong>([^<]*)</strong>\s*<br\s*/?>\s*</ins>", re.S)
+_ENTRY = re.compile(
+    r"<ins>\s*([A-Za-z0-9_.]+)\s*=\s*<strong>([^<]*)</strong>\s*<br\s*/?>\s*</ins>",
+    re.S,
+)
 _SECTION_HEADER = re.compile(r"<var>[A-Za-z0-9_.]*<br\s*/?>")
 _OTHER_MARKUP = re.compile(r"</var>|<br\s*/?>")
 _PATH = re.compile(r"(wireless|dhcp|network)\.([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)")
 _SSID_SLOT = re.compile(r"wifi([01])_ssid_(\d+)")
 # Anything that looks like a secret is never kept: only the fact that it changes is reported.
 _SECRET_OPTION = re.compile(r"key|pass|psk|secret|pwd", re.I)
+
 
 class Change(NamedTuple):
     """One staged option. ``value`` is None for secrets."""
@@ -60,13 +64,21 @@ def parse_changes(document):
             return None
         config, section, option = parts.groups()
         text = unescape(value).strip()
-        changes.append(Change(config, section, option, None if _SECRET_OPTION.search(option) else text))
+        changes.append(
+            Change(
+                config, section, option, None if _SECRET_OPTION.search(option) else text
+            )
+        )
     return changes
 
 
 def _plain_options(changes, option):
     """The changes of one wireless option whose value is shown (a secret never is)."""
-    return (change for change in changes if change.config == "wireless" and change.option == option and not change.secret)
+    return (
+        change
+        for change in changes
+        if change.config == "wireless" and change.option == option and not change.secret
+    )
 
 
 def expected_names(changes):
@@ -74,8 +86,11 @@ def expected_names(changes):
 
     The AP's Changes page shows values in lowercase, so the name is only ever compared case-insensitively.
     """
-    return {change.section: change.value for change in _plain_options(changes, "ssid")
-            if change.value and _SSID_SLOT.fullmatch(change.section)}
+    return {
+        change.section: change.value
+        for change in _plain_options(changes, "ssid")
+        if change.value and _SSID_SLOT.fullmatch(change.section)
+    }
 
 
 def expected_scale(changes):
@@ -83,8 +98,11 @@ def expected_scale(changes):
 
     There is no running value to read back for this, so it is checked against the configuration read back.
     """
-    return {change.section: change.value for change in _plain_options(changes, "tpscale")
-            if change.section in ("wifi0", "wifi1") and change.value in ("0", "1", "2")}
+    return {
+        change.section: change.value
+        for change in _plain_options(changes, "tpscale")
+        if change.section in ("wifi0", "wifi1") and change.value in ("0", "1", "2")
+    }
 
 
 def expected_hidden(changes):
@@ -92,11 +110,17 @@ def expected_hidden(changes):
 
     There is no running state to read for this, so it is checked against the configuration read back.
     """
-    return {_SSID_SLOT.fullmatch(change.section)[2]: change.value == "1" for change in _plain_options(changes, "hidden")
-            if change.value in ("0", "1") and _SSID_SLOT.fullmatch(change.section)}
+    return {
+        _SSID_SLOT.fullmatch(change.section)[2]: change.value == "1"
+        for change in _plain_options(changes, "hidden")
+        if change.value in ("0", "1") and _SSID_SLOT.fullmatch(change.section)
+    }
 
 
 def expected_runtime(changes):
     """Which SSID slots must be live (True) or off (False) once the changes are applied."""
-    return {change.section: change.value != "1" for change in _plain_options(changes, "disabled")
-            if _SSID_SLOT.fullmatch(change.section)}
+    return {
+        change.section: change.value != "1"
+        for change in _plain_options(changes, "disabled")
+        if _SSID_SLOT.fullmatch(change.section)
+    }

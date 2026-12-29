@@ -1,6 +1,7 @@
 """
 Custom integration to integrate Netgear WAX access points with Home Assistant.
 """
+
 import asyncio
 import time
 from typing import Any, List, Dict
@@ -11,12 +12,17 @@ from datetime import datetime, timedelta, timezone
 from homeassistant.core_config import Config
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import (
-    ConfigEntry, ConfigEntryChange, SIGNAL_CONFIG_ENTRY_CHANGED,
+    ConfigEntry,
+    ConfigEntryChange,
+    SIGNAL_CONFIG_ENTRY_CHANGED,
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady, ConfigEntryAuthFailed
 from aiohttp import DummyCookieJar
-from homeassistant.helpers.aiohttp_client import async_get_clientsession, async_create_clientsession
+from homeassistant.helpers.aiohttp_client import (
+    async_get_clientsession,
+    async_create_clientsession,
+)
 from homeassistant.helpers import device_registry as dr, issue_registry as ir
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
@@ -36,8 +42,12 @@ from .services import async_register_services
 
 from .const import (
     CONF_FIRMWARE_NOTIFICATIONS,
-    CONF_STATUS_INTERVAL, CONF_CLIENTS_INTERVAL, CONF_FIRMWARE_INTERVAL,
-    DEFAULT_STATUS_INTERVAL, DEFAULT_CLIENTS_INTERVAL, DEFAULT_FIRMWARE_INTERVAL,
+    CONF_STATUS_INTERVAL,
+    CONF_CLIENTS_INTERVAL,
+    CONF_FIRMWARE_INTERVAL,
+    DEFAULT_STATUS_INTERVAL,
+    DEFAULT_CLIENTS_INTERVAL,
+    DEFAULT_FIRMWARE_INTERVAL,
     CONF_DEVICE_TYPE,
     CONF_PASSWORD,
     CONF_PORT,
@@ -45,11 +55,14 @@ from .const import (
     CONF_ADDRESS,
     DOMAIN,
     DATA_LOGBOOK_READY,
-    DATA_PENDING_SETUP, DATA_PRESENCE, DEVICE_TRACKER,
+    DATA_PENDING_SETUP,
+    DATA_PRESENCE,
+    DEVICE_TRACKER,
     EVENT_CLIENT_ACTIVITY,
     EVENT_LOGBOOK_READY,
     PLATFORMS,
-    STARTUP_MESSAGE, CONF_MAC,
+    STARTUP_MESSAGE,
+    CONF_MAC,
 )
 
 SCAN_INTERVAL_SECONDS = timedelta(seconds=60)
@@ -103,7 +116,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     # Assistant and reuses the same coordinator and task, so the device sees
     # a single login.
     pending = hass.data[DOMAIN].setdefault(DATA_PENDING_SETUP, {})
-    signature = (address, port, username, password, mac, dict(entry.options), entry.data.get(CONF_DEVICE_TYPE, "wax"))
+    signature = (
+        address,
+        port,
+        username,
+        password,
+        mac,
+        dict(entry.options),
+        entry.data.get(CONF_DEVICE_TYPE, "wax"),
+    )
     cached = pending.get(entry.entry_id)
     if cached is not None and cached[2] != signature:
         # The entry was reconfigured while its first refresh was pending.
@@ -111,11 +132,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         cached = None
     if cached is None:
         coordinator = NetgearDataUpdateCoordinator(
-            hass, address, port, username, password, mac, entry.entry_id, options=entry.options, device_type=entry.data.get(CONF_DEVICE_TYPE, "wax")
+            hass,
+            address,
+            port,
+            username,
+            password,
+            mac,
+            entry.entry_id,
+            options=entry.options,
+            device_type=entry.data.get(CONF_DEVICE_TYPE, "wax"),
         )
         task = hass.async_create_background_task(
             coordinator.async_refresh(), f"{DOMAIN} first refresh {entry.entry_id}"
         )
+
         @callback
         def entry_changed(change, changed_entry):
             if changed_entry.entry_id == entry.entry_id and (
@@ -146,7 +176,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
 
     await asyncio.wait({task}, timeout=FIRST_REFRESH_TIMEOUT)
     if not task.done():
-        raise ConfigEntryNotReady("Access point is slow to answer, retrying in the background")
+        raise ConfigEntryNotReady(
+            "Access point is slow to answer, retrying in the background"
+        )
 
     # A removal/disable signal may have disposed of this refresh while we waited.
     if entry.entry_id not in pending or task.cancelled():
@@ -202,18 +234,38 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
         """Initialize"""
         # TODO: Support multiple clients here
         self._device_type = device_type
-        client_class = {"wac104": NetgearWac104Client, "wax220": NetgearWax220Client, "wax214": NetgearWax214Client, "wax214v2": NetgearWax214V2Client, "eax15": NetgearEax15Client}.get(device_type, NetgearWaxClient)
+        client_class = {
+            "wac104": NetgearWac104Client,
+            "wax220": NetgearWax220Client,
+            "wax214": NetgearWax214Client,
+            "wax214v2": NetgearWax214V2Client,
+            "eax15": NetgearEax15Client,
+        }.get(device_type, NetgearWaxClient)
         # CGI/LuCI clients manage exact cookie values themselves. A shared jar
         # would quote JWTs again and could mix sessions for APs on one hostname.
-        session = (async_create_clientsession(hass, verify_ssl=False, auto_cleanup=False, cookie_jar=DummyCookieJar())
-                   if device_type in ("wax220", "wax214", "wax214v2", "eax15")
-                   else async_get_clientsession(hass, verify_ssl=False))
-        self._owned_session = session if device_type in ("wax220", "wax214", "wax214v2", "eax15") else None
-        self.client: NetgearClient = client_class(username, password, address, port, session)
+        session = (
+            async_create_clientsession(
+                hass, verify_ssl=False, auto_cleanup=False, cookie_jar=DummyCookieJar()
+            )
+            if device_type in ("wax220", "wax214", "wax214v2", "eax15")
+            else async_get_clientsession(hass, verify_ssl=False)
+        )
+        self._owned_session = (
+            session
+            if device_type in ("wax220", "wax214", "wax214v2", "eax15")
+            else None
+        )
+        self.client: NetgearClient = client_class(
+            username, password, address, port, session
+        )
         options = options or {}
         self._update_lock = asyncio.Lock()
-        self._clients_interval = options.get(CONF_CLIENTS_INTERVAL, DEFAULT_CLIENTS_INTERVAL)
-        self._firmware_interval = options.get(CONF_FIRMWARE_INTERVAL, DEFAULT_FIRMWARE_INTERVAL)
+        self._clients_interval = options.get(
+            CONF_CLIENTS_INTERVAL, DEFAULT_CLIENTS_INTERVAL
+        )
+        self._firmware_interval = options.get(
+            CONF_FIRMWARE_INTERVAL, DEFAULT_FIRMWARE_INTERVAL
+        )
         self._clients_last_attempt = None
         self._clients_last_success = None
         self._presence_source = True
@@ -235,8 +287,12 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
         )
         self._firmware_last_checked: float | None = None
         self._firmware_notified_version: str | None = None
-        self._firmware_notifications_enabled = options.get(CONF_FIRMWARE_NOTIFICATIONS, True)
-        self._notification_store = Store(hass, 1, f"{DOMAIN}.{entry_id}.firmware_notifications")
+        self._firmware_notifications_enabled = options.get(
+            CONF_FIRMWARE_NOTIFICATIONS, True
+        )
+        self._notification_store = Store(
+            hass, 1, f"{DOMAIN}.{entry_id}.firmware_notifications"
+        )
         self._notification_store_loaded = False
         self._dismissed_firmware_versions = set()
         self._notification_store_dirty = False
@@ -248,8 +304,13 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
         self._port = port
 
         super().__init__(
-            hass, _LOGGER, config_entry=None, name=DOMAIN,
-            update_interval=timedelta(seconds=options.get(CONF_STATUS_INTERVAL, DEFAULT_STATUS_INTERVAL)),
+            hass,
+            _LOGGER,
+            config_entry=None,
+            name=DOMAIN,
+            update_interval=timedelta(
+                seconds=options.get(CONF_STATUS_INTERVAL, DEFAULT_STATUS_INTERVAL)
+            ),
         )
 
     async def async_shutdown(self):
@@ -270,12 +331,16 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
     @callback
     def _async_notification_updated(self, update_type, notifications):
         """Persist user dismissals, including dismiss-all, only for this AP."""
-        if (update_type != persistent_notification.UpdateType.REMOVED
-                or f"{DOMAIN}_firmware_{self._entry_id}" not in notifications
-                or self._clearing_notification
-                or self._firmware_notified_version is None):
+        if (
+            update_type != persistent_notification.UpdateType.REMOVED
+            or f"{DOMAIN}_firmware_{self._entry_id}" not in notifications
+            or self._clearing_notification
+            or self._firmware_notified_version is None
+        ):
             return
-        self._dismissed_firmware_versions.add(self._firmware_notified_version.lstrip("Vv"))
+        self._dismissed_firmware_versions.add(
+            self._firmware_notified_version.lstrip("Vv")
+        )
         self._notification_store_dirty = True
         self._notification_store.async_delay_save(self._notification_store_data, 1)
 
@@ -284,13 +349,15 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
         """Automatic removal is not a user dismissal."""
         self._clearing_notification = True
         try:
-            persistent_notification.async_dismiss(self.hass, f"{DOMAIN}_firmware_{self._entry_id}")
+            persistent_notification.async_dismiss(
+                self.hass, f"{DOMAIN}_firmware_{self._entry_id}"
+            )
         finally:
             self._clearing_notification = False
         self._firmware_notified_version = None
 
     async def async_stop(self, event: Any):
-        """ Stop anything we need to stop """
+        """Stop anything we need to stop"""
         self._unsub_logbook_ready()
         await self.async_shutdown()
         # Log out is important, the device limits concurrent logins
@@ -319,7 +386,9 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
                 data = await self._async_fetch_data()
             except NetgearAuthenticationError as exception:
                 self._async_publish_presence(False)
-                raise ConfigEntryAuthFailed("Access point rejected authentication") from exception
+                raise ConfigEntryAuthFailed(
+                    "Access point rejected authentication"
+                ) from exception
             except Exception as exception:
                 self._async_note_session_busy(exception)
                 self._async_publish_presence(False)
@@ -340,9 +409,17 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
             return
         entry = self.hass.config_entries.async_get_entry(self._entry_id)
         ir.async_create_issue(
-            self.hass, DOMAIN, issue, is_fixable=True, is_persistent=False, severity=ir.IssueSeverity.WARNING,
-            translation_key="session_busy", data={"entry_id": self._entry_id, "kind": "session"},
-            translation_placeholders={"name": getattr(entry, "title", None) or "the access point"},
+            self.hass,
+            DOMAIN,
+            issue,
+            is_fixable=True,
+            is_persistent=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="session_busy",
+            data={"entry_id": self._entry_id, "kind": "session"},
+            translation_placeholders={
+                "name": getattr(entry, "title", None) or "the access point"
+            },
         )
 
     async def _async_fetch_data(self) -> DeviceState:
@@ -351,11 +428,18 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
         try:
             check_firmware = (
                 self._firmware_last_checked is None
-                or time.monotonic() - self._firmware_last_checked >= self._firmware_interval
+                or time.monotonic() - self._firmware_last_checked
+                >= self._firmware_interval
             )
 
-            if self.client.supports_firmware and check_firmware and not self.client.firmware_install_in_progress:
-                async with asyncio.timeout(getattr(self.client, "firmware_check_timeout", 15)):
+            if (
+                self.client.supports_firmware
+                and check_firmware
+                and not self.client.firmware_install_in_progress
+            ):
+                async with asyncio.timeout(
+                    getattr(self.client, "firmware_check_timeout", 15)
+                ):
                     await self.client.check_for_firmware_updates()
                 self._firmware_last_checked = time.monotonic()
         except NetgearAuthenticationError:
@@ -377,23 +461,33 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
             raise UpdateFailed("Failed to read access point status") from exception
 
         now = time.monotonic()
-        if self._clients_last_attempt is None or now - self._clients_last_attempt >= self._clients_interval:
+        if (
+            self._clients_last_attempt is None
+            or now - self._clients_last_attempt >= self._clients_interval
+        ):
             self._clients_last_attempt = now
             radios = ["wlan0", "wlan1"]
             if "wlan2" in (self._state.stats or {}):
                 radios.append("wlan2")
             try:
                 async with asyncio.timeout(15):
-                    wireless_clients = await self.client.async_get_wireless_clients(radios)
+                    wireless_clients = await self.client.async_get_wireless_clients(
+                        radios
+                    )
             except NetgearAuthenticationError:
                 raise
             except Exception:
                 self._async_publish_presence(False)
                 self.clients_update_failed = True
-                _LOGGER.warning("Failed to refresh connected clients; retaining the previous list", exc_info=True)
+                _LOGGER.warning(
+                    "Failed to refresh connected clients; retaining the previous list",
+                    exc_info=True,
+                )
             else:
                 if self._initialized:
-                    self._async_log_client_activity(self._wireless_clients, wireless_clients)
+                    self._async_log_client_activity(
+                        self._wireless_clients, wireless_clients
+                    )
                 self.clients_update_failed = False
                 self.clients_last_updated = datetime.now(timezone.utc).isoformat()
                 self._wireless_clients = wireless_clients
@@ -405,7 +499,9 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
 
         if not self._notification_store_loaded:
             stored = await self._notification_store.async_load()
-            self._dismissed_firmware_versions = set((stored or {}).get("dismissed_versions", []))
+            self._dismissed_firmware_versions = set(
+                (stored or {}).get("dismissed_versions", [])
+            )
             self._notification_store_loaded = True
         self._async_sync_device_firmware()
         self._async_notify_firmware_update()
@@ -510,7 +606,11 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
 
     def _async_log_initial_client_activity(self) -> None:
         """Record the clients found during the first coordinator refresh."""
-        if self._initial_client_activity_logged or self._device_id is None or not self._initialized:
+        if (
+            self._initial_client_activity_logged
+            or self._device_id is None
+            or not self._initialized
+        ):
             return
         self._initial_client_activity_logged = True
 

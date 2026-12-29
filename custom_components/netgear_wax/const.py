@@ -1,4 +1,5 @@
 """Constants for Netgear."""
+
 # Base component constants
 NAME = "Netgear WAX"
 DOMAIN = "netgear_wax"
@@ -84,7 +85,7 @@ STATE_REQUEST_DATA = {
                 "wlan2": {
                     "traffic": "",
                     "channelUtil": "",
-                }
+                },
             },
         },
         "basicSettings": {

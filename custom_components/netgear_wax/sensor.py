@@ -1,14 +1,30 @@
 """Sensor platform for netgear_wax."""
+
 import logging
 from typing import List
 
-from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorStateClass,
+)
 from homeassistant.core import HomeAssistant
-from homeassistant.const import PERCENTAGE, UnitOfDataRate, UnitOfInformation, UnitOfTime, EntityCategory
+from homeassistant.const import (
+    PERCENTAGE,
+    UnitOfDataRate,
+    UnitOfInformation,
+    UnitOfTime,
+    EntityCategory,
+)
 from custom_components.netgear_wax import NetgearDataUpdateCoordinator
 
 from .const import (
-    DOMAIN, DEVICES_ICON, UPDATE_ICON, CHART_DONUT_ICON, ROUTER_NETWORK_ICON, LAN_ICON,
+    DOMAIN,
+    DEVICES_ICON,
+    UPDATE_ICON,
+    CHART_DONUT_ICON,
+    ROUTER_NETWORK_ICON,
+    LAN_ICON,
 )
 from .entity import NetgearBaseEntity
 
@@ -40,14 +56,22 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
     if stats is not None:
         for lan in ["wlan0", "wlan1", "wlan2"]:
             if lan in stats:
-                sensors.append(NetgearWlanUtilizationSensor(coordinator, entry, f"{lan} util", lan))
+                sensors.append(
+                    NetgearWlanUtilizationSensor(coordinator, entry, f"{lan} util", lan)
+                )
         for lan in ["lan", "wlan0", "wlan1", "wlan2"]:
             if lan in stats:
-                sensors.append(NetgearInterfaceTrafficSensor(coordinator, entry, f"{lan} traffic", lan))
+                sensors.append(
+                    NetgearInterfaceTrafficSensor(
+                        coordinator, entry, f"{lan} traffic", lan
+                    )
+                )
 
     for interface in coordinator.client.interface_statistic_interfaces:
         for metric in ("tx_packets", "rx_packets", "tx_rate", "rx_rate"):
-            sensors.append(NetgearInterfaceStatisticSensor(coordinator, entry, interface, metric))
+            sensors.append(
+                NetgearInterfaceStatisticSensor(coordinator, entry, interface, metric)
+            )
 
     async_add_devices(sensors)
 
@@ -57,31 +81,93 @@ def _metric_sensors(coordinator, entry) -> List[SensorEntity]:
     memory = lambda key: (lambda m: (m.get("memory") or {}).get(key))
     radio = lambda band, key: (lambda m: (m.get("radios", {}).get(band) or {}).get(key))
     sensors: List[SensorEntity] = [
-        NetgearMetricSensor(coordinator, entry, "Memory free", memory("free_kb"),
-                            unit=UnitOfInformation.KILOBYTES, device_class=SensorDeviceClass.DATA_SIZE,
-                            icon="mdi:memory", precision=0, suggested_unit=UnitOfInformation.MEGABYTES),
-        NetgearMetricSensor(coordinator, entry, "Memory used", memory("used_percent"),
-                            unit=PERCENTAGE, icon="mdi:memory", precision=1),
-        NetgearMetricSensor(coordinator, entry, "CPU load", lambda m: m.get("cpu"),
-                            unit=PERCENTAGE, icon="mdi:cpu-64-bit", precision=0),
+        NetgearMetricSensor(
+            coordinator,
+            entry,
+            "Memory free",
+            memory("free_kb"),
+            unit=UnitOfInformation.KILOBYTES,
+            device_class=SensorDeviceClass.DATA_SIZE,
+            icon="mdi:memory",
+            precision=0,
+            suggested_unit=UnitOfInformation.MEGABYTES,
+        ),
+        NetgearMetricSensor(
+            coordinator,
+            entry,
+            "Memory used",
+            memory("used_percent"),
+            unit=PERCENTAGE,
+            icon="mdi:memory",
+            precision=1,
+        ),
+        NetgearMetricSensor(
+            coordinator,
+            entry,
+            "CPU load",
+            lambda m: m.get("cpu"),
+            unit=PERCENTAGE,
+            icon="mdi:cpu-64-bit",
+            precision=0,
+        ),
         NetgearClientSignalSensor(coordinator, entry, "Client signal"),
     ]
     for band in ("2.4GHz", "5GHz"):
-        sensors.extend([
-            NetgearMetricSensor(coordinator, entry, f"{band} channel", radio(band, "channel"),
-                                state_class=None, icon="mdi:wifi-cog"),
-            NetgearMetricSensor(coordinator, entry, f"{band} noise", radio(band, "noise"),
-                                unit="dBm", device_class=SensorDeviceClass.SIGNAL_STRENGTH,
-                                icon="mdi:waveform", precision=0),
-            NetgearMetricSensor(coordinator, entry, f"{band} tx power", radio(band, "tx_power"),
-                                unit="dBm", icon="mdi:signal-variant", precision=0),
-            NetgearMetricSensor(coordinator, entry, f"{band} clients", radio(band, "clients"),
-                                icon="mdi:devices"),
-            NetgearMetricSensor(coordinator, entry, f"{band} bandwidth", radio(band, "bandwidth_mhz"),
-                                unit="MHz", state_class=None, icon="mdi:arrow-expand-horizontal"),
-            NetgearMetricSensor(coordinator, entry, f"{band} wifi mode", radio(band, "wifi_mode"),
-                                state_class=None, icon="mdi:wifi-star"),
-        ])
+        sensors.extend(
+            [
+                NetgearMetricSensor(
+                    coordinator,
+                    entry,
+                    f"{band} channel",
+                    radio(band, "channel"),
+                    state_class=None,
+                    icon="mdi:wifi-cog",
+                ),
+                NetgearMetricSensor(
+                    coordinator,
+                    entry,
+                    f"{band} noise",
+                    radio(band, "noise"),
+                    unit="dBm",
+                    device_class=SensorDeviceClass.SIGNAL_STRENGTH,
+                    icon="mdi:waveform",
+                    precision=0,
+                ),
+                NetgearMetricSensor(
+                    coordinator,
+                    entry,
+                    f"{band} tx power",
+                    radio(band, "tx_power"),
+                    unit="dBm",
+                    icon="mdi:signal-variant",
+                    precision=0,
+                ),
+                NetgearMetricSensor(
+                    coordinator,
+                    entry,
+                    f"{band} clients",
+                    radio(band, "clients"),
+                    icon="mdi:devices",
+                ),
+                NetgearMetricSensor(
+                    coordinator,
+                    entry,
+                    f"{band} bandwidth",
+                    radio(band, "bandwidth_mhz"),
+                    unit="MHz",
+                    state_class=None,
+                    icon="mdi:arrow-expand-horizontal",
+                ),
+                NetgearMetricSensor(
+                    coordinator,
+                    entry,
+                    f"{band} wifi mode",
+                    radio(band, "wifi_mode"),
+                    state_class=None,
+                    icon="mdi:wifi-star",
+                ),
+            ]
+        )
     sensors.extend(_traffic_sensors(coordinator, entry))
     sensors.extend(_network_sensors(coordinator, entry))
     return sensors
@@ -92,34 +178,86 @@ def _extender_sensors(coordinator, entry) -> List[SensorEntity]:
     radio = lambda band, key: (lambda m: (m.get("radios", {}).get(band) or {}).get(key))
     sensors: List[SensorEntity] = []
     for band in ("2.4GHz", "5GHz"):
-        sensors.extend([
-            NetgearExtenderSensor(coordinator, entry, f"{band} uplink rate", radio(band, "uplink_rate"),
-                                  unit=UnitOfDataRate.MEGABITS_PER_SECOND, device_class=SensorDeviceClass.DATA_RATE,
-                                  icon="mdi:speedometer", precision=0),
-            NetgearExtenderSensor(coordinator, entry, f"{band} uplink channel", radio(band, "uplink_channel"),
-                                  state_class=None, icon="mdi:wifi-cog"),
-            NetgearExtenderSensor(coordinator, entry, f"{band} clients", radio(band, "clients"), icon="mdi:devices"),
-            NetgearExtenderSensor(coordinator, entry, f"{band} network name", radio(band, "ssid"),
-                                  state_class=None, icon="mdi:wifi"),
-            NetgearExtenderSensor(coordinator, entry, f"{band} guest network name", radio(band, "guest_ssid"),
-                                  state_class=None, icon="mdi:wifi-star"),
-            NetgearExtenderSensor(coordinator, entry, f"{band} security", radio(band, "security"),
-                                  state_class=None, icon="mdi:wifi-lock"),
-        ])
-    sensors.append(NetgearExtenderClientSignalSensor(coordinator, entry, "Client signal"))
+        sensors.extend(
+            [
+                NetgearExtenderSensor(
+                    coordinator,
+                    entry,
+                    f"{band} uplink rate",
+                    radio(band, "uplink_rate"),
+                    unit=UnitOfDataRate.MEGABITS_PER_SECOND,
+                    device_class=SensorDeviceClass.DATA_RATE,
+                    icon="mdi:speedometer",
+                    precision=0,
+                ),
+                NetgearExtenderSensor(
+                    coordinator,
+                    entry,
+                    f"{band} uplink channel",
+                    radio(band, "uplink_channel"),
+                    state_class=None,
+                    icon="mdi:wifi-cog",
+                ),
+                NetgearExtenderSensor(
+                    coordinator,
+                    entry,
+                    f"{band} clients",
+                    radio(band, "clients"),
+                    icon="mdi:devices",
+                ),
+                NetgearExtenderSensor(
+                    coordinator,
+                    entry,
+                    f"{band} network name",
+                    radio(band, "ssid"),
+                    state_class=None,
+                    icon="mdi:wifi",
+                ),
+                NetgearExtenderSensor(
+                    coordinator,
+                    entry,
+                    f"{band} guest network name",
+                    radio(band, "guest_ssid"),
+                    state_class=None,
+                    icon="mdi:wifi-star",
+                ),
+                NetgearExtenderSensor(
+                    coordinator,
+                    entry,
+                    f"{band} security",
+                    radio(band, "security"),
+                    state_class=None,
+                    icon="mdi:wifi-lock",
+                ),
+            ]
+        )
+    sensors.append(
+        NetgearExtenderClientSignalSensor(coordinator, entry, "Client signal")
+    )
     return sensors
 
 
 def _traffic_sensor(coordinator, entry, name, getter, direction, suffix=None):
     """Build a running byte total sensor (the client unwraps the AP's 32-bit counters)."""
     return NetgearMetricSensor(
-        coordinator, entry, name, getter, unit=UnitOfInformation.BYTES, device_class=SensorDeviceClass.DATA_SIZE,
-        state_class=SensorStateClass.TOTAL_INCREASING, icon="mdi:download-network" if direction == "rx" else "mdi:upload-network",
-        precision=2, suggested_unit=UnitOfInformation.GIGABYTES, unique_suffix=suffix)
+        coordinator,
+        entry,
+        name,
+        getter,
+        unit=UnitOfInformation.BYTES,
+        device_class=SensorDeviceClass.DATA_SIZE,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        icon="mdi:download-network" if direction == "rx" else "mdi:upload-network",
+        precision=2,
+        suggested_unit=UnitOfInformation.GIGABYTES,
+        unique_suffix=suffix,
+    )
 
 
 def _traffic_sensors(coordinator, entry) -> list[SensorEntity]:
-    wired = lambda direction: (lambda m: ((m.get("traffic") or {}).get("eth0") or {}).get(direction))
+    wired = lambda direction: (
+        lambda m: ((m.get("traffic") or {}).get("eth0") or {}).get(direction)
+    )
     return [
         _traffic_sensor(coordinator, entry, "LAN received", wired("rx"), "rx"),
         _traffic_sensor(coordinator, entry, "LAN sent", wired("tx"), "tx"),
@@ -128,29 +266,62 @@ def _traffic_sensors(coordinator, entry) -> list[SensorEntity]:
 
 def _network_sensors(coordinator, entry) -> list[SensorEntity]:
     """Per-SSID sensors for the networks that are active when the entry is set up."""
-    networks = (getattr(coordinator.client, "metrics", None) or {}).get("networks") or {}
-    field = lambda slot, key: (lambda m: ((m.get("networks") or {}).get(slot) or {}).get(key))
+    networks = (getattr(coordinator.client, "metrics", None) or {}).get(
+        "networks"
+    ) or {}
+    field = lambda slot, key: (
+        lambda m: ((m.get("networks") or {}).get(slot) or {}).get(key)
+    )
 
     def traffic(slot, direction):
         def getter(m):
             ifname = ((m.get("networks") or {}).get(slot) or {}).get("ifname")
             return ((m.get("traffic") or {}).get(ifname) or {}).get(direction)
+
         return getter
 
     sensors: list[SensorEntity] = []
     for slot, network in sorted(networks.items()):
         label = f"{network['ssid']} {network['band']}"
-        sensors.append(NetgearMetricSensor(coordinator, entry, f"{label} clients", field(slot, "clients"),
-                                           icon="mdi:devices", unique_suffix=f"{slot}_clients"))
-        sensors.append(_traffic_sensor(coordinator, entry, f"{label} received", traffic(slot, "rx"), "rx", f"{slot}_rx"))
-        sensors.append(_traffic_sensor(coordinator, entry, f"{label} sent", traffic(slot, "tx"), "tx", f"{slot}_tx"))
+        sensors.append(
+            NetgearMetricSensor(
+                coordinator,
+                entry,
+                f"{label} clients",
+                field(slot, "clients"),
+                icon="mdi:devices",
+                unique_suffix=f"{slot}_clients",
+            )
+        )
+        sensors.append(
+            _traffic_sensor(
+                coordinator,
+                entry,
+                f"{label} received",
+                traffic(slot, "rx"),
+                "rx",
+                f"{slot}_rx",
+            )
+        )
+        sensors.append(
+            _traffic_sensor(
+                coordinator,
+                entry,
+                f"{label} sent",
+                traffic(slot, "tx"),
+                "tx",
+                f"{slot}_tx",
+            )
+        )
     return sensors
 
 
 class NetgearSensor(NetgearBaseEntity, SensorEntity):
-    """ netgear_wax sensor """
+    """netgear_wax sensor"""
 
-    def __init__(self, coordinator: NetgearDataUpdateCoordinator, config_entry, sensor_type: str):
+    def __init__(
+        self, coordinator: NetgearDataUpdateCoordinator, config_entry, sensor_type: str
+    ):
         NetgearBaseEntity.__init__(self, coordinator, config_entry)
         SensorEntity.__init__(self)
         self._coordinator = coordinator
@@ -175,9 +346,11 @@ class NetgearSensor(NetgearBaseEntity, SensorEntity):
 
 
 class NetgearUpdateSensor(NetgearSensor):
-    """ Sensor to report when there's a firmware update available """
+    """Sensor to report when there's a firmware update available"""
 
-    def __init__(self, coordinator: NetgearDataUpdateCoordinator, config_entry, sensor_type: str):
+    def __init__(
+        self, coordinator: NetgearDataUpdateCoordinator, config_entry, sensor_type: str
+    ):
         NetgearSensor.__init__(self, coordinator, config_entry, sensor_type)
 
     @property
@@ -192,9 +365,11 @@ class NetgearUpdateSensor(NetgearSensor):
 
 
 class NetgearTotalDevicesSensor(NetgearSensor):
-    """ Sensor to report how many devices are connected """
+    """Sensor to report how many devices are connected"""
 
-    def __init__(self, coordinator: NetgearDataUpdateCoordinator, config_entry, sensor_type: str):
+    def __init__(
+        self, coordinator: NetgearDataUpdateCoordinator, config_entry, sensor_type: str
+    ):
         NetgearSensor.__init__(self, coordinator, config_entry, sensor_type)
         self._coordinator = coordinator
 
@@ -230,7 +405,7 @@ class NetgearTotalDevicesSensor(NetgearSensor):
                     "username": client.username,
                 }
                 for client in self._coordinator.get_wireless_clients()
-            ]
+            ],
         }
 
     @property
@@ -244,7 +419,13 @@ class NetgearWlanUtilizationSensor(NetgearSensor):
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_native_unit_of_measurement = "%"
 
-    def __init__(self, coordinator: NetgearDataUpdateCoordinator, config_entry, sensor_type: str, lan: str):
+    def __init__(
+        self,
+        coordinator: NetgearDataUpdateCoordinator,
+        config_entry,
+        sensor_type: str,
+        lan: str,
+    ):
         NetgearSensor.__init__(self, coordinator, config_entry, sensor_type)
         self._coordinator = coordinator
         self._lan = lan
@@ -267,7 +448,13 @@ class NetgearInterfaceTrafficSensor(NetgearSensor):
     _attr_state_class = SensorStateClass.TOTAL_INCREASING
     _attr_native_unit_of_measurement = "B"
 
-    def __init__(self, coordinator: NetgearDataUpdateCoordinator, config_entry, sensor_type: str, lan: str):
+    def __init__(
+        self,
+        coordinator: NetgearDataUpdateCoordinator,
+        config_entry,
+        sensor_type: str,
+        lan: str,
+    ):
         NetgearSensor.__init__(self, coordinator, config_entry, sensor_type)
         self._coordinator = coordinator
         self._lan = lan
@@ -287,9 +474,11 @@ class NetgearInterfaceTrafficSensor(NetgearSensor):
 
 
 class NetgearAddressSensor(NetgearSensor):
-    """ Sensor to show the IP address of the device """
+    """Sensor to show the IP address of the device"""
 
-    def __init__(self, coordinator: NetgearDataUpdateCoordinator, config_entry, sensor_type: str):
+    def __init__(
+        self, coordinator: NetgearDataUpdateCoordinator, config_entry, sensor_type: str
+    ):
         NetgearSensor.__init__(self, coordinator, config_entry, sensor_type)
 
     @property
@@ -302,9 +491,11 @@ class NetgearAddressSensor(NetgearSensor):
 
 
 class NetgearMacSensor(NetgearSensor):
-    """ Sensor to show the IP address of the device """
+    """Sensor to show the IP address of the device"""
 
-    def __init__(self, coordinator: NetgearDataUpdateCoordinator, config_entry, sensor_type: str):
+    def __init__(
+        self, coordinator: NetgearDataUpdateCoordinator, config_entry, sensor_type: str
+    ):
         NetgearSensor.__init__(self, coordinator, config_entry, sensor_type)
 
     @property
@@ -326,7 +517,9 @@ class NetgearInterfaceStatisticSensor(NetgearSensor):
         rate = metric.endswith("_rate")
         self._device_class = SensorDeviceClass.DATA_RATE if rate else None
         self._attr_native_unit_of_measurement = "B/s" if rate else "packets"
-        self._attr_state_class = SensorStateClass.MEASUREMENT if rate else SensorStateClass.TOTAL_INCREASING
+        self._attr_state_class = (
+            SensorStateClass.MEASUREMENT if rate else SensorStateClass.TOTAL_INCREASING
+        )
 
     @property
     def native_value(self):
@@ -339,9 +532,20 @@ class NetgearMetricSensor(NetgearSensor):
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
-    def __init__(self, coordinator, entry, sensor_type, getter, unit=None, device_class=None,
-                 state_class=SensorStateClass.MEASUREMENT, icon=None, precision=None, suggested_unit=None,
-                 unique_suffix=None):
+    def __init__(
+        self,
+        coordinator,
+        entry,
+        sensor_type,
+        getter,
+        unit=None,
+        device_class=None,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon=None,
+        precision=None,
+        suggested_unit=None,
+        unique_suffix=None,
+    ):
         super().__init__(coordinator, entry, sensor_type)
         if unique_suffix:
             # Stable across SSID renames, unlike an ID built from the display name.
@@ -395,19 +599,28 @@ class NetgearClientSignalSensor(NetgearSensor):
 
     @property
     def native_value(self):
-        values = [c["rssi"] for c in self._clients().values() if c.get("rssi") is not None]
+        values = [
+            c["rssi"] for c in self._clients().values() if c.get("rssi") is not None
+        ]
         return round(sum(values) / len(values)) if values else None
 
     @property
     def extra_state_attributes(self):
         clients = self._clients()
-        names = {c.mac_address.lower(): c.hostname for c in self._coordinator.get_wireless_clients()}
-        values = {mac: c["rssi"] for mac, c in clients.items() if c.get("rssi") is not None}
+        names = {
+            c.mac_address.lower(): c.hostname
+            for c in self._coordinator.get_wireless_clients()
+        }
+        values = {
+            mac: c["rssi"] for mac, c in clients.items() if c.get("rssi") is not None
+        }
         weakest = min(values, key=values.get) if values else None
         return {
             "weakest_dbm": values.get(weakest) if weakest else None,
             "weakest_client": (names.get(weakest) or weakest) if weakest else None,
-            "clients": {mac: {**c, "hostname": names.get(mac, "")} for mac, c in clients.items()},
+            "clients": {
+                mac: {**c, "hostname": names.get(mac, "")} for mac, c in clients.items()
+            },
         }
 
 

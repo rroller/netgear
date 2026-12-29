@@ -1,4 +1,5 @@
 """services.yaml follows what hassfest checks: no device filter on `target`, the device is a `device_id` field."""
+
 import json
 import pathlib
 

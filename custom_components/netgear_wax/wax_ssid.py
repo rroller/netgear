@@ -11,13 +11,17 @@ from html import unescape
 from html.parser import HTMLParser
 from typing import NamedTuple
 
-SLOTS = (1, 2, 3, 4)      # the page offers an Enabled box for these four SSIDs
-ALL_SLOTS = range(1, 9)   # but it submits a flag for eight slots and both bands
-BANDS = ("0", "1")        # wifi0 = 2.4 GHz, wifi1 = 5 GHz
+SLOTS = (1, 2, 3, 4)  # the page offers an Enabled box for these four SSIDs
+ALL_SLOTS = range(1, 9)  # but it submits a flag for eight slots and both bands
+BANDS = ("0", "1")  # wifi0 = 2.4 GHz, wifi1 = 5 GHz
 
-_NAME = re.compile(r'"cbid\.wireless\.wifix_ssid_(\d)\.ssid"\s*;\s*var\s+ssid\s*=\s*repSpecHTML\(\s*"((?:[^"\\]|\\.)*)"\s*,\s*1\s*\)')
+_NAME = re.compile(
+    r'"cbid\.wireless\.wifix_ssid_(\d)\.ssid"\s*;\s*var\s+ssid\s*=\s*repSpecHTML\(\s*"((?:[^"\\]|\\.)*)"\s*,\s*1\s*\)'
+)
 _GUEST = re.compile(r"var\s+gn_value\s*=\s*'([^']*)'\s*\|\|")
-_BAND = re.compile(r'"wireless\.wifi([01])_ssid_(\d)\.disabled"\s*;\s*var\s+is_check\s*=\s*\'([01])\'\s*==\s*"0"')
+_BAND = re.compile(
+    r'"wireless\.wifi([01])_ssid_(\d)\.disabled"\s*;\s*var\s+is_check\s*=\s*\'([01])\'\s*==\s*"0"'
+)
 
 # Besides the SSID's own flag, a save may also move these (the AP derives them itself).
 _ALLOWED_EXTRAS = re.compile(r"wireless\.wifi[01]\.ath_count|dhcp\.guest\.ignore")
@@ -49,8 +53,11 @@ def parse_ssid_config(document):
     for number in SLOTS:
         if number not in starts:
             return None
-        end = min([start for other, start in starts.items() if start > starts[number]] or [starts[number] + 12000])
-        segment = document[starts[number]:end]
+        end = min(
+            [start for other, start in starts.items() if start > starts[number]]
+            or [starts[number] + 12000]
+        )
+        segment = document[starts[number] : end]
         name = _NAME.match(segment)
         guest = _GUEST.search(segment)
         bands = {}
@@ -72,7 +79,12 @@ def flag_form(slots, number, band, enabled):
     if number not in slots or band not in BANDS:
         raise ValueError("Unknown SSID profile or band")
     changed = {
-        n: Slot(n, slot.name, slot.guest, {**slot.bands, band: bool(enabled)} if n == number else dict(slot.bands))
+        n: Slot(
+            n,
+            slot.name,
+            slot.guest,
+            {**slot.bands, band: bool(enabled)} if n == number else dict(slot.bands),
+        )
         for n, slot in slots.items()
     }
     form = {}
@@ -81,7 +93,9 @@ def flag_form(slots, number, band, enabled):
             on = n in changed and changed[n].bands[b]
             form[f"cbid.wireless.wifi{b}_ssid_{n}.disabled"] = "0" if on else "1"
     for n in SLOTS:
-        form[f"cbid.wireless.wifix_ssid_{n}.disabled"] = "0" if n in changed and changed[n].enabled else "1"
+        form[f"cbid.wireless.wifix_ssid_{n}.disabled"] = (
+            "0" if n in changed and changed[n].enabled else "1"
+        )
     for n, slot in changed.items():
         if not slot.enabled:
             continue
@@ -89,8 +103,12 @@ def flag_form(slots, number, band, enabled):
             form[f"wireless.wifi{b}_ssid_{n}.disabled"] = "0" if slot.bands[b] else "1"
         form[f"cbid.wireless.wifix_ssid_{n}.guest_network"] = "1" if slot.guest else "0"
     for b in BANDS:
-        form[f"cbid.wireless.wifi{b}.ath_count"] = str(sum(1 for slot in changed.values() if slot.enabled and slot.bands[b]))
-    form["cbid.dhcp.guest.ignore"] = "0" if any(slot.enabled and slot.guest for slot in changed.values()) else "1"
+        form[f"cbid.wireless.wifi{b}.ath_count"] = str(
+            sum(1 for slot in changed.values() if slot.enabled and slot.bands[b])
+        )
+    form["cbid.dhcp.guest.ignore"] = (
+        "0" if any(slot.enabled and slot.guest for slot in changed.values()) else "1"
+    )
     form["submitType"] = "0"
     return form
 
@@ -105,11 +123,16 @@ def _delta_ok(before, after, replaceable, check, allow=None):
     """
     old = {change.path: change.value for change in before}
     new = {change.path: change.value for change in after}
-    if any(new.get(path) != value for path, value in old.items() if path not in replaceable):
+    if any(
+        new.get(path) != value for path, value in old.items() if path not in replaceable
+    ):
         return False
     if not check(new, old):
         return False
-    return all(path in old or path in replaceable or (allow is not None and allow(path)) for path in new)
+    return all(
+        path in old or path in replaceable or (allow is not None and allow(path))
+        for path in new
+    )
 
 
 def staged_delta_ok(before, after, number, band, enabled):
@@ -119,16 +142,27 @@ def staged_delta_ok(before, after, number, band, enabled):
     are the radio's active-SSID count and the guest addressing flag.
     """
     own = f"wireless.wifi{band}_ssid_{number}.disabled"
-    return _delta_ok(before, after, frozenset(), lambda new, old: new.get(own) == ("0" if enabled else "1"),
-                     allow=lambda path: path == own or bool(_ALLOWED_EXTRAS.fullmatch(path)))
+    return _delta_ok(
+        before,
+        after,
+        frozenset(),
+        lambda new, old: new.get(own) == ("0" if enabled else "1"),
+        allow=lambda path: path == own or bool(_ALLOWED_EXTRAS.fullmatch(path)),
+    )
 
 
 def validate_ssid_name(name):
     """A network name the AP accepts: 1 to 32 bytes, no control characters, no edge spaces."""
     if not isinstance(name, str) or not name or name != name.strip():
-        raise ValueError("An SSID name must be 1 to 32 characters without leading or trailing spaces")
-    if len(name.encode("utf-8")) > 32 or any(ord(char) < 32 or ord(char) == 127 for char in name):
-        raise ValueError("An SSID name must be at most 32 bytes and contain no control characters")
+        raise ValueError(
+            "An SSID name must be 1 to 32 characters without leading or trailing spaces"
+        )
+    if len(name.encode("utf-8")) > 32 or any(
+        ord(char) < 32 or ord(char) == 127 for char in name
+    ):
+        raise ValueError(
+            "An SSID name must be at most 32 bytes and contain no control characters"
+        )
     return name
 
 
@@ -141,7 +175,9 @@ def rename_form(slots, number, name):
     if number not in slots:
         raise ValueError("Unknown SSID profile")
     slot = slots[number]
-    form = flag_form(slots, number, "0", slot.bands["0"])  # a no-op for the on/off flags
+    form = flag_form(
+        slots, number, "0", slot.bands["0"]
+    )  # a no-op for the on/off flags
     form[f"cbid.wireless.wifix_ssid_{number}.ssid"] = name
     return form
 
@@ -153,7 +189,12 @@ def rename_delta_ok(before, after, number, name):
     A name staged earlier for the same profile may be replaced.
     """
     own = {f"wireless.wifi{band}_ssid_{number}.ssid" for band in BANDS}
-    return _delta_ok(before, after, own, lambda new, old: all(new.get(path, "").lower() == name.lower() for path in own))
+    return _delta_ok(
+        before,
+        after,
+        own,
+        lambda new, old: all(new.get(path, "").lower() == name.lower() for path in own),
+    )
 
 
 # -- the Edit dialog: hide the name and change the password -------------------------------------
@@ -179,10 +220,20 @@ class _DialogFields(HTMLParser):
         attributes = dict(attrs)
         name = attributes.get("name")
         if tag == "input" and name:
-            self.fields.setdefault(name, []).append({"type": (attributes.get("type") or "text").lower(),
-                                                     "value": attributes.get("value") or "", "checked": "checked" in attributes})
+            self.fields.setdefault(name, []).append(
+                {
+                    "type": (attributes.get("type") or "text").lower(),
+                    "value": attributes.get("value") or "",
+                    "checked": "checked" in attributes,
+                }
+            )
         elif tag == "select" and name:
-            self._select = {"type": "select", "value": None, "first": None, "checked": False}
+            self._select = {
+                "type": "select",
+                "value": None,
+                "first": None,
+                "checked": False,
+            }
             self.fields.setdefault(name, []).append(self._select)
         elif tag == "option" and self._select is not None:
             if self._select["first"] is None:
@@ -200,13 +251,23 @@ class _DialogFields(HTMLParser):
 def _field(document, number, option):
     if not isinstance(document, str):
         return None
-    return _DialogFields(document).fields.get(f"cbid.wireless.wifi0_ssid_{number}.{option}")
+    return _DialogFields(document).fields.get(
+        f"cbid.wireless.wifi0_ssid_{number}.{option}"
+    )
 
 
 def parse_hidden(document, number):
     """Whether the profile's network name is hidden, from its Edit dialog page; None if not understood."""
-    radios = [entry for entry in (_field(document, number, "hidden") or []) if entry["type"] == "radio" and entry["checked"]]
-    return radios[0]["value"] == "1" if len(radios) == 1 and radios[0]["value"] in ("0", "1") else None
+    radios = [
+        entry
+        for entry in (_field(document, number, "hidden") or [])
+        if entry["type"] == "radio" and entry["checked"]
+    ]
+    return (
+        radios[0]["value"] == "1"
+        if len(radios) == 1 and radios[0]["value"] in ("0", "1")
+        else None
+    )
 
 
 def parse_security_mode(document, number):
@@ -223,10 +284,17 @@ def _dialog_markers(slots, number):
     if number not in slots:
         raise ValueError("Unknown SSID profile")
     on = slots[number].bands
-    form = {"fromEncr": f"wifi0.network{number}", "opmode": "ap", "device": "",
-            "wifi0Disabled_tmp": "0" if on["0"] else "1", "wifi1Disabled_tmp": "0" if on["1"] else "1"}
+    form = {
+        "fromEncr": f"wifi0.network{number}",
+        "opmode": "ap",
+        "device": "",
+        "wifi0Disabled_tmp": "0" if on["0"] else "1",
+        "wifi1Disabled_tmp": "0" if on["1"] else "1",
+    }
     for band in BANDS:
-        form[f"cbid.wireless.wifi{band}_ssid_{number}.disabled"] = "0" if on[band] else "1"
+        form[f"cbid.wireless.wifi{band}_ssid_{number}.disabled"] = (
+            "0" if on[band] else "1"
+        )
     return form
 
 
@@ -240,7 +308,12 @@ def hide_form(slots, number, hidden):
 def hidden_delta_ok(before, after, number, hidden):
     """Whether staging changed exactly the profile's hidden flag on both bands and nothing else."""
     own = {f"wireless.wifi{band}_ssid_{number}.hidden" for band in BANDS}
-    return _delta_ok(before, after, own, lambda new, old: all(new.get(path) == ("1" if hidden else "0") for path in own))
+    return _delta_ok(
+        before,
+        after,
+        own,
+        lambda new, old: all(new.get(path) == ("1" if hidden else "0") for path in own),
+    )
 
 
 def validate_wifi_password(password):
@@ -249,8 +322,12 @@ def validate_wifi_password(password):
         raise ValueError("The Wi-Fi password must be text")
     if re.fullmatch(r"[0-9A-Fa-f]{64}", password):
         return password
-    if not 8 <= len(password) <= 63 or any(not 32 <= ord(char) <= 126 for char in password):
-        raise ValueError("A Wi-Fi password must be 8 to 63 printable ASCII characters (or 64 hex digits)")
+    if not 8 <= len(password) <= 63 or any(
+        not 32 <= ord(char) <= 126 for char in password
+    ):
+        raise ValueError(
+            "A Wi-Fi password must be 8 to 63 printable ASCII characters (or 64 hex digits)"
+        )
     return password
 
 
@@ -261,7 +338,9 @@ def password_form(slots, number, mode, password):
     script produces (``psk2+ccmp``); any other mode is refused rather than guessed.
     """
     if mode != _PSK_MODE:
-        raise ValueError("Only WPA2 (psk2) networks can have their password changed so far")
+        raise ValueError(
+            "Only WPA2 (psk2) networks can have their password changed so far"
+        )
     form = _dialog_markers(slots, number)
     form[f"cbid.wireless.wifi0_ssid_{number}.encryption"] = f"{mode}+ccmp"
     form[f"cbid.wireless.wifi0_ssid_{number}.key"] = validate_wifi_password(password)
@@ -274,8 +353,19 @@ def password_delta_ok(before, after, number):
     The AP keeps the passphrase in two options per band (``key`` and ``sae_password``); their values
     are secrets, so only their presence can be checked.
     """
-    own = {f"wireless.wifi{band}_ssid_{number}.{option}" for band in BANDS for option in ("key", "sae_password")}
-    return _delta_ok(before, after, own, lambda new, old: all(f"wireless.wifi{band}_ssid_{number}.key" in new for band in BANDS))
+    own = {
+        f"wireless.wifi{band}_ssid_{number}.{option}"
+        for band in BANDS
+        for option in ("key", "sae_password")
+    }
+    return _delta_ok(
+        before,
+        after,
+        own,
+        lambda new, old: all(
+            f"wireless.wifi{band}_ssid_{number}.key" in new for band in BANDS
+        ),
+    )
 
 
 # -- the radios' transmit power scale ----------------------------------------------------------------
@@ -304,7 +394,9 @@ def scale_form(slots, device, scale):
     if not slots:
         raise ValueError("Unknown SSID profile")
     number = min(slots)
-    form = flag_form(slots, number, "0", slots[number].bands["0"])  # a no-op for the on/off flags
+    form = flag_form(
+        slots, number, "0", slots[number].bands["0"]
+    )  # a no-op for the on/off flags
     form[f"cbid.wireless.{device}.tpscale"] = scale
     return form
 
@@ -316,4 +408,9 @@ def scale_delta_ok(before, after, device, scale):
     earlier staged value was being replaced.
     """
     own = f"wireless.{device}.tpscale"
-    return _delta_ok(before, after, {own}, lambda new, old: new[own] == scale if own in new else own in old)
+    return _delta_ok(
+        before,
+        after,
+        {own},
+        lambda new, old: new[own] == scale if own in new else own in old,
+    )

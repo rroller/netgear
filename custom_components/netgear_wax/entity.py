@@ -1,4 +1,5 @@
 """NetgearBaseEntity class"""
+
 from custom_components.netgear_wax import NetgearDataUpdateCoordinator
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
@@ -32,5 +33,6 @@ class NetgearBaseEntity(CoordinatorEntity):
             "sw_version": self._coordinator.get_firmware_version(),
             "serial_number": self._coordinator.get_serial_number() or None,
         }
+
     # See extra_state_attributes for extra data. CoordinatorEntity keeps
     # should_poll disabled and writes new state after coordinator refreshes.

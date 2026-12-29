@@ -19,11 +19,29 @@ from urllib.parse import urlencode
 import aiohttp
 from yarl import URL
 
-from .client import DeviceState, NetgearAuthenticationError, NetgearClient, WirelessClient
+from .client import (
+    DeviceState,
+    NetgearAuthenticationError,
+    NetgearClient,
+    WirelessClient,
+)
 from .client_names import normalize_mac
 from .client_wax220 import NetgearSessionBusyError
-from .eax15_access import AccessFormError, build_post as build_access_post, build_toggle_post, is_blocked
-from .eax15_guest import BAND_SLOTS, BOTH_BANDS, SLOTS, GuestFormError, build_post, guest_enabled, parse_page
+from .eax15_access import (
+    AccessFormError,
+    build_post as build_access_post,
+    build_toggle_post,
+    is_blocked,
+)
+from .eax15_guest import (
+    BAND_SLOTS,
+    BOTH_BANDS,
+    SLOTS,
+    GuestFormError,
+    build_post,
+    guest_enabled,
+    parse_page,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -93,7 +111,9 @@ class _Form(HTMLParser):
         if tag == "form":
             self._inside = attrs.get("id") == self._form_id
             if self._inside:
-                self.action = unescape(attrs.get("action") or "").strip().replace(" ", "%20")
+                self.action = (
+                    unescape(attrs.get("action") or "").strip().replace(" ", "%20")
+                )
         elif not self._inside:
             return
         elif tag == "select":
@@ -143,7 +163,9 @@ class NetgearEax15Client(NetgearClient):
         self._username = username
         self._password = password
         # The extender serves the same pages on port 80 (HTTP) and port 443 (HTTPS, self-signed certificate).
-        self._base_url = URL.build(scheme="https" if int(port) == 443 else "http", host=address, port=int(port))
+        self._base_url = URL.build(
+            scheme="https" if int(port) == 443 else "http", host=address, port=int(port)
+        )
         self._session = session
         self._cookies = {}
         self._logged_in = False
@@ -151,7 +173,10 @@ class NetgearEax15Client(NetgearClient):
         self._mac = ""
         self._ssids = {}
         self._client_count = None
-        self.metrics = {"radios": {band: {} for band in _BANDS.values()}, "access_control": {}}
+        self.metrics = {
+            "radios": {band: {} for band in _BANDS.values()},
+            "access_control": {},
+        }
         self.leds = {}
         self._led_observed = False
 
@@ -162,18 +187,26 @@ class NetgearEax15Client(NetgearClient):
         kwargs = {"allow_redirects": False, "timeout": aiohttp.ClientTimeout(total=10)}
         headers = {"Referer": str(self._base_url.join(URL("/login.html")))}
         if self._cookies:
-            if any(not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name)
-                   or not re.fullmatch(r"[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]*", value)
-                   for name, value in self._cookies.items()):
+            if any(
+                not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name)
+                or not re.fullmatch(
+                    r"[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]*", value
+                )
+                for name, value in self._cookies.items()
+            ):
                 raise ValueError("Invalid EAX15 session cookie")
-            headers["Cookie"] = "; ".join(f"{name}={value}" for name, value in self._cookies.items())
+            headers["Cookie"] = "; ".join(
+                f"{name}={value}" for name, value in self._cookies.items()
+            )
         if data is not None:
             headers.update(_FORM_HEADERS)
             kwargs["data"] = urlencode(data)
         kwargs["headers"] = headers
         method = self._session.get if data is None else self._session.post
         async with method(url, **kwargs) as response:
-            self._cookies.update({name: morsel.value for name, morsel in response.cookies.items()})
+            self._cookies.update(
+                {name: morsel.value for name, morsel in response.cookies.items()}
+            )
             if response.status in (401, 403):
                 if self._logged_in:
                     raise _SessionExpired
@@ -185,7 +218,9 @@ class NetgearEax15Client(NetgearClient):
             response.raise_for_status()
             body = bytearray()
             while len(body) <= _MAX_BODY:
-                chunk = await response.content.read(min(8192, _MAX_BODY + 1 - len(body)))
+                chunk = await response.content.read(
+                    min(8192, _MAX_BODY + 1 - len(body))
+                )
                 if not chunk:
                     break
                 body.extend(chunk)
@@ -215,26 +250,42 @@ class NetgearEax15Client(NetgearClient):
         self._cookies.clear()
         page = await self._request("/login.html", login=True)
         form = re.search(r"<form\b[^>]*\bid=[\"']loginForm[\"'][^>]*>", page, re.I)
-        action = re.search(r"\baction=[\"']([^\"'<>]+)[\"']", form[0], re.I) if form else None
+        action = (
+            re.search(r"\baction=[\"']([^\"'<>]+)[\"']", form[0], re.I)
+            if form
+            else None
+        )
         if not action:
             raise ValueError("EAX15 login page is missing its form")
         # The form action carries a space before "timestamp"; browsers encode it.
         # Only its path and query are used: the post always goes to the device that was selected, whatever
         # host (usually the extender's own IP) the page names.
-        target = URL(unescape(action[1]).strip().replace(" ", "%20"), encoded=True).raw_path_qs
+        target = URL(
+            unescape(action[1]).strip().replace(" ", "%20"), encoded=True
+        ).raw_path_qs
         encode = lambda value: base64.b64encode(value.encode()).decode()
         # Without the multiLogin flag a second administrator is reported, not evicted.
-        fields = {"submit_flag": "login", "email": encode(self._username), "password": encode(self._password),
-                  "hid_remember_me": "off"}
+        fields = {
+            "submit_flag": "login",
+            "email": encode(self._username),
+            "password": encode(self._password),
+            "hid_remember_me": "off",
+        }
         if take_over:
             fields["multiLogin"] = "1"
         result = json.loads(await self._request(target, data=fields, login=True))
         if not isinstance(result, dict):
             raise ValueError("Unexpected EAX15 login response")
         if "confirm" in result:
-            raise NetgearSessionBusyError("EAX15 already has an administrator session; log out of its web UI")
+            raise NetgearSessionBusyError(
+                "EAX15 already has an administrator session; log out of its web UI"
+            )
         if str(result.get("status")) != "1":
-            _LOGGER.debug("EAX15 login refused: status=%s message=%s", result.get("status"), _text(result.get("msg")))
+            _LOGGER.debug(
+                "EAX15 login refused: status=%s message=%s",
+                result.get("status"),
+                _text(result.get("msg")),
+            )
             raise NetgearAuthenticationError("EAX15 rejected credentials")
         self._logged_in = True
 
@@ -258,7 +309,10 @@ class NetgearEax15Client(NetgearClient):
             page = await self._request("/status.htm")
             stamp = re.search(r"\$\.TS\s*=\s*\"(\d+)\"", page)
             if stamp:
-                await self._request(f"/admin.cgi?/logout.html%20timestamp={stamp[1]}", data={"submit_flag": "logout"})
+                await self._request(
+                    f"/admin.cgi?/logout.html%20timestamp={stamp[1]}",
+                    data={"submit_flag": "logout"},
+                )
         except (_SessionExpired, aiohttp.ClientError, ValueError, TimeoutError):
             pass
         finally:
@@ -279,18 +333,28 @@ class NetgearEax15Client(NetgearClient):
         for radio in _RADIOS:
             info = status.get(radio)
             info = info if isinstance(info, dict) else {}
-            self._ssids[radio] = (_text((info.get("ap_info") or {}).get("ssid")),
-                                  _text((info.get("guest_info") or {}).get("ssid")))
-            uplink = info.get("sta_info") if isinstance(info.get("sta_info"), dict) else {}
+            self._ssids[radio] = (
+                _text((info.get("ap_info") or {}).get("ssid")),
+                _text((info.get("guest_info") or {}).get("ssid")),
+            )
+            uplink = (
+                info.get("sta_info") if isinstance(info.get("sta_info"), dict) else {}
+            )
             self.metrics["radios"][_BANDS[radio]].update(
-                uplink_rate=_number(uplink.get("leaf_rate", uplink.get("signal_strength"))),
+                uplink_rate=_number(
+                    uplink.get("leaf_rate", uplink.get("signal_strength"))
+                ),
                 uplink_channel=_number(uplink.get("leaf_channel")),
                 uplink_connected=_flag(uplink.get("connection_status"), "1", "0"),
                 ssid=self._ssids[radio][0],
                 guest_ssid=self._ssids[radio][1],
                 security=_text((info.get("ap_info") or {}).get("security_type")),
-                broadcasting=_flag((info.get("ap_info") or {}).get("wireless_ap"), "on", "off"),
-                guest_enabled=_flag((info.get("guest_info") or {}).get("wireless_ap"), "on", "off"),
+                broadcasting=_flag(
+                    (info.get("ap_info") or {}).get("wireless_ap"), "on", "off"
+                ),
+                guest_enabled=_flag(
+                    (info.get("guest_info") or {}).get("wireless_ap"), "on", "off"
+                ),
             )
         return status
 
@@ -305,15 +369,27 @@ class NetgearEax15Client(NetgearClient):
         status = await self._read_status()
         if not self._mac:
             extenders = (await self._read_devices()).get("extender")
-            macs = [normalize_mac(item.get("mac", "")) for item in extenders if isinstance(item, dict)] if isinstance(extenders, list) else []
+            macs = (
+                [
+                    normalize_mac(item.get("mac", ""))
+                    for item in extenders
+                    if isinstance(item, dict)
+                ]
+                if isinstance(extenders, list)
+                else []
+            )
             self._mac = next((mac for mac in macs if _MAC.fullmatch(mac)), "")
         firmware = str(status["version"].get("firmware_version") or "").strip()
         if not self._mac or not firmware:
             raise ValueError("EAX15 status is missing device identity")
         self._state = DeviceState(
-            model=self.model_name, device_name=self.model_name, serial_number="",
-            mac_address=self._mac, firmware_version=firmware,
-            total_number_of_devices=self._client_count, stats={},
+            model=self.model_name,
+            device_name=self.model_name,
+            serial_number="",
+            mac_address=self._mac,
+            firmware_version=firmware,
+            total_number_of_devices=self._client_count,
+            stats={},
         )
         return self._state
 
@@ -344,7 +420,10 @@ class NetgearEax15Client(NetgearClient):
                 try:
                     five_ghz = int(station.get("channel")) > 14
                 except (TypeError, ValueError):
-                    if str(station.get("block")) == "1" and not str(station.get("ifname") or "").strip():
+                    if (
+                        str(station.get("block")) == "1"
+                        and not str(station.get("ifname") or "").strip()
+                    ):
                         # A blocked client that is not connected: the extender keeps it in its list.
                         continue
                     five_ghz = str(station.get("ifname", "")).startswith("wl1")
@@ -352,11 +431,19 @@ class NetgearEax15Client(NetgearClient):
                 ssid = self._ssids.get(radio, ("", ""))[1 if guest else 0]
                 ip_address = _known(station.get("ip"))
                 clients[mac] = WirelessClient(
-                    mac_address=mac, ip_address="" if ip_address in ("0.0.0.0", "::") else ip_address,
-                    hostname=_known(station.get("name")), ssid=ssid, radio=radio,
-                    operating_system=_known(station.get("deviceModel")), mode="guest" if guest else "",
+                    mac_address=mac,
+                    ip_address="" if ip_address in ("0.0.0.0", "::") else ip_address,
+                    hostname=_known(station.get("name")),
+                    ssid=ssid,
+                    radio=radio,
+                    operating_system=_known(station.get("deviceModel")),
+                    mode="guest" if guest else "",
                 )
-                signals[mac] = {"band": _BANDS[radio], "ssid": ssid, "rssi": _dbm(station.get("signal"))}
+                signals[mac] = {
+                    "band": _BANDS[radio],
+                    "ssid": ssid,
+                    "rssi": _dbm(station.get("signal")),
+                }
         self._client_count = len(clients)
         self.metrics["clients"] = signals
         self.metrics["access_control"] = {
@@ -364,7 +451,9 @@ class NetgearEax15Client(NetgearClient):
             "guest": _flag(result.get("acl_on_guest"), "1", "0"),
         }
         for radio, band in _BANDS.items():
-            self.metrics["radios"][band]["clients"] = sum(1 for client in clients.values() if client.radio == radio)
+            self.metrics["radios"][band]["clients"] = sum(
+                1 for client in clients.values() if client.radio == radio
+            )
         if self._state is not None:
             self._state.total_number_of_devices = self._client_count
         return list(clients.values())
@@ -379,8 +468,10 @@ class NetgearEax15Client(NetgearClient):
         try:
             await self._request(form.action, data=form.fields)
         except _SessionExpired as error:
-            raise ValueError("EAX15 sent its login page after the restart request, so it is not known whether it "
-                             "restarted; check the extender before trying again") from error
+            raise ValueError(
+                "EAX15 sent its login page after the restart request, so it is not known whether it "
+                "restarted; check the extender before trying again"
+            ) from error
         finally:
             # The session is gone after a restart.
             self._logged_in = False
@@ -410,7 +501,16 @@ class NetgearEax15Client(NetgearClient):
         except (_SessionExpired, aiohttp.ClientError, ValueError, TimeoutError):
             _LOGGER.debug("Optional EAX15 LED read failed", exc_info=True)
             return
-        raw = {key: result.get(key) for key in ("led_state", "led_btn_state", "led_on", "led_light", "led_light3")}
+        raw = {
+            key: result.get(key)
+            for key in (
+                "led_state",
+                "led_btn_state",
+                "led_on",
+                "led_light",
+                "led_light3",
+            )
+        }
         _LOGGER.debug("EAX15 LED state read: %s", raw)
         state = str(result.get("led_state") or "").strip()
         if state in _LED_ON_MASKS:
@@ -434,7 +534,12 @@ class NetgearEax15Client(NetgearClient):
         form = _Form(page, "ledForm")
         if "hid_led_on" not in form.fields:
             raise ValueError("EAX15 LED page is missing its form")
-        fields = {**form.fields, "submit_flag": "led", "hid_led_on": "1" if on else "0", "onoff": "1" if on else "0"}
+        fields = {
+            **form.fields,
+            "submit_flag": "led",
+            "hid_led_on": "1" if on else "0",
+            "onoff": "1" if on else "0",
+        }
         result = json.loads(await self._request(form.action, data=fields))
         if not isinstance(result, dict) or str(result.get("status")) != "1":
             raise ValueError("EAX15 did not accept the LED change")
@@ -450,7 +555,9 @@ class NetgearEax15Client(NetgearClient):
         """
         if ssid is None and password is None:
             raise ValueError("Give a new guest name, a new passphrase, or both")
-        await self._authenticated_read(lambda: self._write_guest(band, None, ssid, password))
+        await self._authenticated_read(
+            lambda: self._write_guest(band, None, ssid, password)
+        )
 
     @staticmethod
     def _bands(band):
@@ -465,13 +572,25 @@ class NetgearEax15Client(NetgearClient):
 
                 def as_requested(b):
                     names = SLOTS[BAND_SLOTS[b]]["vars"]
-                    return ((on is None or enabled[b] == on) and (ssid is None or values.get(names["ssid"]) == ssid)
-                            and (password is None or values.get(names["password"]) == password))
+                    return (
+                        (on is None or enabled[b] == on)
+                        and (ssid is None or values.get(names["ssid"]) == ssid)
+                        and (
+                            password is None
+                            or values.get(names["password"]) == password
+                        )
+                    )
 
                 if all(as_requested(b) for b in bands):
                     return  # already as requested: nothing to write
-            pairs = build_post(values, band, on, ssid, password,
-                               reserved=[name for name, _ in self._ssids.values() if name])
+            pairs = build_post(
+                values,
+                band,
+                on,
+                ssid,
+                password,
+                reserved=[name for name, _ in self._ssids.values() if name],
+            )
         except GuestFormError as error:
             raise ValueError(str(error)) from error
         fields = dict(pairs)
@@ -489,29 +608,38 @@ class NetgearEax15Client(NetgearClient):
                 await asyncio.sleep(3)  # not applied yet: look again before giving up
             except (aiohttp.ClientError, ValueError, TimeoutError):
                 await asyncio.sleep(3)
-        raise ValueError("EAX15 guest network change could not be confirmed; check the extender")
+        raise ValueError(
+            "EAX15 guest network change could not be confirmed; check the extender"
+        )
 
     async def _guest_confirmed(self, band, on, ssid, password):
         await self._read_status()
         bands = self._bands(band)
-        if on is not None and any(self.metrics["radios"][b]["guest_enabled"] != on for b in bands):
+        if on is not None and any(
+            self.metrics["radios"][b]["guest_enabled"] != on for b in bands
+        ):
             return False
         if ssid is None and password is None:
             return True
         _, values = parse_page(await self._request("/guestNetwork.htm"))
         for b in bands:
             names = SLOTS[BAND_SLOTS[b]]["vars"]
-            if ((ssid is not None and values.get(names["ssid"]) != ssid)
-                    or (password is not None and values.get(names["password"]) != password)):
+            if (ssid is not None and values.get(names["ssid"]) != ssid) or (
+                password is not None and values.get(names["password"]) != password
+            ):
                 return False
         return True
 
     async def async_set_client_blocked(self, mac, blocked, network="main"):
         """Put one client on, or take it off, the extender's block list. Access control itself is never changed."""
-        await self._authenticated_read(lambda: self._write_access(mac, bool(blocked), network))
+        await self._authenticated_read(
+            lambda: self._write_access(mac, bool(blocked), network)
+        )
 
     async def _write_access(self, mac, blocked, network):
-        action = _Form(await self._request("/connectDevices.htm"), "connectDevicesForm").action
+        action = _Form(
+            await self._request("/connectDevices.htm"), "connectDevicesForm"
+        ).action
         devices = await self._read_devices()
         try:
             pairs, _ = build_access_post(devices, mac, blocked, network)
@@ -533,14 +661,20 @@ class NetgearEax15Client(NetgearClient):
                 await asyncio.sleep(3)  # not applied yet: look again before giving up
             except (aiohttp.ClientError, ValueError, TimeoutError):
                 await asyncio.sleep(3)
-        raise ValueError("EAX15 access control change could not be confirmed; check the extender")
+        raise ValueError(
+            "EAX15 access control change could not be confirmed; check the extender"
+        )
 
     async def async_set_access_control(self, network, on):
         """Switch the extender's access control of one network on or off. The block list itself is not changed."""
-        await self._authenticated_read(lambda: self._write_access_control(network, bool(on)))
+        await self._authenticated_read(
+            lambda: self._write_access_control(network, bool(on))
+        )
 
     async def _write_access_control(self, network, on):
-        action = _Form(await self._request("/connectDevices.htm"), "connectDevicesForm").action
+        action = _Form(
+            await self._request("/connectDevices.htm"), "connectDevicesForm"
+        ).action
         devices = await self._read_devices()
         try:
             pairs = build_toggle_post(devices, network, on)
@@ -559,13 +693,17 @@ class NetgearEax15Client(NetgearClient):
         for attempt in range(10):
             try:
                 after = await self._read_devices()
-                if _flag(after.get(key), "1", "0") is on:  # an absent or unreadable flag confirms nothing
+                if (
+                    _flag(after.get(key), "1", "0") is on
+                ):  # an absent or unreadable flag confirms nothing
                     self.metrics["access_control"][network] = on
                     return
                 await asyncio.sleep(3)  # not applied yet: look again before giving up
             except (aiohttp.ClientError, ValueError, TimeoutError):
                 await asyncio.sleep(3)
-        raise ValueError("EAX15 access control change could not be confirmed; check the extender")
+        raise ValueError(
+            "EAX15 access control change could not be confirmed; check the extender"
+        )
 
     async def async_enable_ssid(self, ssids, enable):
         raise NotImplementedError("EAX15 SSID controls are not supported")

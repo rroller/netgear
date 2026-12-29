@@ -1,0 +1,20 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      # Keep the compatibility environment on the oldest supported HA series.
+      - dependency-name: homeassistant
+  - package-ecosystem: pip
+    directory: /.github/current
+    schedule:
+      interval: weekly

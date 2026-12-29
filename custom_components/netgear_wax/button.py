@@ -44,7 +44,9 @@ class NetgearRebootButton(NetgearBaseEntity, ButtonEntity):
         try:
             async with self._coordinator._update_lock:
                 if self._coordinator.client.firmware_install_in_progress:
-                    raise HomeAssistantError("Cannot reboot during firmware installation")
+                    raise HomeAssistantError(
+                        "Cannot reboot during firmware installation"
+                    )
                 await self._coordinator.client.async_reboot()
         except (aiohttp.ClientError, ValueError, TimeoutError) as error:
             raise HomeAssistantError(

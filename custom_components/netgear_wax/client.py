@@ -1,4 +1,5 @@
 """Netgear API Client."""
+
 import abc
 from dataclasses import dataclass, field
 from typing import List, Dict, Optional
@@ -67,7 +68,7 @@ class NetgearAuthenticationError(ValueError):
 
 
 class NetgearClient(abc.ABC):
-    """ NetgearWaxClient is the client for accessing Netgear WAX access points """
+    """NetgearWaxClient is the client for accessing Netgear WAX access points"""
 
     interface_statistic_interfaces = ()
     supports_firmware = True
@@ -86,7 +87,9 @@ class NetgearClient(abc.ABC):
         pass
 
     @abc.abstractmethod
-    async def async_get_state(self, check_firmware: Optional[bool] = False) -> DeviceState:
+    async def async_get_state(
+        self, check_firmware: Optional[bool] = False
+    ) -> DeviceState:
         pass
 
     @abc.abstractmethod
@@ -94,18 +97,20 @@ class NetgearClient(abc.ABC):
         pass
 
     @abc.abstractmethod
-    async def async_get_wireless_clients(self, radios: List[str]) -> List[WirelessClient]:
+    async def async_get_wireless_clients(
+        self, radios: List[str]
+    ) -> List[WirelessClient]:
         """Return the clients associated with the supplied wireless radios."""
         pass
 
     @abc.abstractmethod
     async def async_enable_ssid(self, ssids: List[Ssid], enable: bool):
-        """ async_enable_ssid will turn an ssid on or off"""
+        """async_enable_ssid will turn an ssid on or off"""
         pass
 
     @abc.abstractmethod
     async def check_for_firmware_updates(self):
-        """ check_for_firmware_updates tells the device to check for firmware updates"""
+        """check_for_firmware_updates tells the device to check for firmware updates"""
         pass
 
     @property
