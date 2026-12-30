@@ -233,6 +233,7 @@ class NetgearSsidBinarySwitch(NetgearBaseEntity, SwitchEntity):
         self._coordinator = coordinator
         self._device_class = CONNECTIVITY_DEVICE_CLASS
         self._ssid_id = ssid.ssid_id
+        self._ssid_name = ssid.ssid
         self._name = f"{coordinator.get_device_name()} {ssid.ssid}"
         self._unique_id = f"{coordinator.get_mac()}_{ssid.ssid_index}"
         self._last_flipped_time: int = 0
@@ -254,7 +255,19 @@ class NetgearSsidBinarySwitch(NetgearBaseEntity, SwitchEntity):
         ssids = self._coordinator.get_ssids_by_ssid_id(self._ssid_id)
         try:
             async with self._coordinator._update_lock:
-                await self._coordinator.client.async_enable_ssid(ssids, enabled)
+                profiles = getattr(self._coordinator, "disabled_profiles", None)
+                if profiles is not None:
+                    # The WBE710 firmware hides disabled SSIDs. Use the saved
+                    # identity and do not leave an optimistic state after verification.
+                    await profiles.change(
+                        self._coordinator.client,
+                        self._ssid_id,
+                        self._ssid_name,
+                        enabled,
+                    )
+                    self._last_flipped_time = 0
+                else:
+                    await self._coordinator.client.async_enable_ssid(ssids, enabled)
             await self._coordinator.async_refresh()
         except (aiohttp.ClientError, ValueError, TimeoutError) as error:
             self._last_flipped_time = 0

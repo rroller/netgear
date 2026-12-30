@@ -36,6 +36,7 @@ from .client_wac104 import NetgearWac104Client
 from .client_wax220 import NetgearWax220Client
 from .client_wax214 import NetgearWax214Client, NetgearWax214V2Client
 from .client_wax import NetgearWaxClient, DeviceState, Ssid
+from .wbe710 import DisabledProfiles
 from .client_wax220 import NetgearSessionBusyError
 from .repairs import session_issue_id
 from .services import async_register_services
@@ -279,6 +280,7 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
         self._entry_id = entry_id
         self._state: DeviceState
         self._ssids: List[Ssid]
+        self.disabled_profiles = None
         self._wireless_clients: List[WirelessClient] = []
         self._device_id: str | None = None
         self._initial_client_activity_logged = False
@@ -453,7 +455,20 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
             # arrive after the check or an upgrade performed in the device UI.
             async with asyncio.timeout(30):
                 self._state = await self.client.async_get_state(check_firmware=True)
-                self._ssids = await self.client.async_get_ssids()
+                live = await self.client.async_get_ssids()
+                if (
+                    self._state.model == "WBE710"
+                    and self._state.mac_address
+                    and self._state.serial_number
+                ):
+                    if self.disabled_profiles is None:
+                        self.disabled_profiles = DisabledProfiles(
+                            self.hass, self._entry_id
+                        )
+                    live = await self.disabled_profiles.merge(self._state, live)
+                else:
+                    self.disabled_profiles = None
+                self._ssids = live
         except NetgearAuthenticationError:
             raise
         except Exception as exception:
@@ -756,3 +771,4 @@ async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """A removed access point leaves no Repairs issue behind (an entry that never finished setup is not unloaded)."""
     ir.async_delete_issue(hass, DOMAIN, session_issue_id(entry.entry_id))
+    await DisabledProfiles(hass, entry.entry_id).store.async_remove()
