@@ -171,7 +171,12 @@ async def test_a_refresh_raises_the_issue_while_blocked_and_removes_it_when_it_w
 
 async def test_removing_the_entry_removes_its_issue(issues):
     hass = SimpleNamespace()
-    await integration.async_remove_entry(hass, SimpleNamespace(entry_id="entry"))
+    from unittest.mock import AsyncMock, patch
+
+    with patch.object(integration, "DisabledProfiles") as profiles:
+        profiles.return_value.store.async_remove = AsyncMock()
+        await integration.async_remove_entry(hass, SimpleNamespace(entry_id="entry"))
+        profiles.return_value.store.async_remove.assert_awaited_once()
     issues.delete.assert_called_once_with(hass, DOMAIN, "session_busy_entry")
 
 

@@ -1886,3 +1886,109 @@ async def test_read_only_session_survives_shutdown_until_logout(coordinator):
     await entry.async_stop({})
     entry.client.async_logout.assert_awaited_once()
     session.detach.assert_called_once()
+
+
+@pytest.mark.parametrize("bands", [("wlan1",), ("wlan1", "wlan2")])
+async def test_wbe710_disabled_profile_survives_restart(coordinator, bands):
+    """Exercise the HA switch, disk storage and the real multi-radio request."""
+    from custom_components.netgear_wax.switch import NetgearSsidBinarySwitch
+
+    client = coordinator.client
+    state = DeviceState(model="WBE710", mac_address="mac", serial_number="serial")
+    client.async_get_state = AsyncMock(return_value=state)
+    client.check_for_firmware_updates = AsyncMock()
+    live = [
+        client.load_wlan(
+            "SSID4",
+            band,
+            {
+                "vap3": {
+                    "ssid": "Test",
+                    "vapProfileStatus": 1,
+                    "presharedKey": "do-not-store",
+                }
+            },
+        )[0]
+        for band in bands
+    ]
+    client.async_get_ssids.return_value = live
+
+    async def post(data):
+        payload = json.loads(data)["system"]["wlanSettings"]["wlanSettingTable"][
+            "ssidSetDetails"
+        ]["SSID4"]
+        assert set(payload) == set(bands)
+        client.async_get_ssids.return_value = (
+            live if payload["wlan1"]["vap3"]["vapProfileStatus"] == "1" else []
+        )
+        return {"status": 0}
+
+    client.async_post = AsyncMock(side_effect=post)
+
+    async def execute(target, *args):
+        return target(*args)
+
+    with (
+        patch.object(coordinator.hass, "async_add_executor_job", new=execute),
+        patch("custom_components.netgear_wax.wbe710.asyncio.sleep", new=AsyncMock()),
+    ):
+        await coordinator._async_fetch_data()
+        switch = NetgearSsidBinarySwitch(coordinator, None, live[0])
+        await switch.async_turn_off()
+        assert not switch.is_on
+        saved = Path(coordinator.disabled_profiles.store.path)
+        assert "do-not-store" not in saved.read_text()
+        coordinator.disabled_profiles = None
+        await coordinator._async_fetch_data()
+        assert len(coordinator.get_ssids()) == len(bands)
+        restored = NetgearSsidBinarySwitch(
+            coordinator, None, coordinator.get_ssids()[0]
+        )
+        assert restored.unique_id == switch.unique_id
+        assert not restored.is_on
+        await restored.async_turn_on()
+        assert restored.is_on
+        assert client.async_post.await_count == 2
+        assert not coordinator.disabled_profiles.saved
+
+
+@pytest.mark.parametrize(
+    "case", ["renamed", "moved", "radio", "replacement", "failed", "timeout"]
+)
+async def test_wbe710_rejects_stale_or_unverified_changes(coordinator, case):
+    from custom_components.netgear_wax.wbe710 import DisabledProfiles
+
+    profiles = DisabledProfiles(coordinator.hass, "test")
+    profiles.store.async_load = AsyncMock(
+        return_value={
+            "device": ["mac", "serial"],
+            "radios": [["SSID4", "Test", "wlan1", "vap3"]],
+        }
+    )
+    profiles.store.async_save = AsyncMock()
+    state = DeviceState(model="WBE710", mac_address="mac", serial_number="serial")
+    await profiles.merge(state, [])
+    client = coordinator.client
+    client.async_get_state = AsyncMock(return_value=state)
+    client.async_enable_ssid = AsyncMock()
+    if case == "replacement":
+        state.serial_number = "different"
+    if case == "failed":
+        client.async_get_ssids.side_effect = TimeoutError
+    if case in ("renamed", "moved", "radio"):
+        client.async_get_ssids.return_value = client.load_wlan(
+            "SSID4" if case == "renamed" else "SSID2",
+            "wlan1",
+            {
+                "vap1" if case == "moved" else "vap3": {
+                    "ssid": "Test" if case == "moved" else "Other",
+                    "vapProfileStatus": 1,
+                }
+            },
+        )
+    with (
+        patch("custom_components.netgear_wax.wbe710.asyncio.sleep", new=AsyncMock()),
+        pytest.raises((ValueError, TimeoutError)),
+    ):
+        await profiles.change(client, "SSID4", "Test", True)
+    assert client.async_enable_ssid.await_count == int(case == "timeout")
