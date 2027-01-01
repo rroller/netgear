@@ -7,7 +7,7 @@ from homeassistant.exceptions import HomeAssistantError
 from typing import List
 
 from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.components.switch import SwitchEntity
 from custom_components.netgear_wax import NetgearDataUpdateCoordinator, Ssid
 
@@ -33,10 +33,33 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
     switches: List[SwitchEntity] = []
     if coordinator.client.supports_ssid_control:
         added = set()
-        for ssid in coordinator.get_ssids():
-            if ssid.ssid is not None and ssid.ssid not in added:
+        slots = set()
+
+        def new_switches():
+            for ssid in coordinator.get_ssids():
+                if ssid.ssid is None or ssid.ssid in added:
+                    continue
+                if ssid.ssid_index in slots:
+                    continue
                 added.add(ssid.ssid)
-                switches.append(NetgearSsidBinarySwitch(coordinator, entry, ssid))
+                slots.add(ssid.ssid_index)
+                yield NetgearSsidBinarySwitch(coordinator, entry, ssid)
+
+        switches.extend(new_switches())
+        if getattr(coordinator, "disabled_profiles", None) is not None:
+            # WBE710 firmware bug: scheduled-off SSIDs can be absent at
+            # startup. Discover them when the AP lists them again, without
+            # sending an enable command or creating a switch per radio.
+            @callback
+            def discover_returning_ssids():
+                if coordinator.last_update_success and (
+                    pending := list(new_switches())
+                ):
+                    async_add_devices(pending)
+
+            entry.async_on_unload(
+                coordinator.async_add_listener(discover_returning_ssids)
+            )
 
     if getattr(coordinator.client, "supports_led_control", False):
         switches.extend(

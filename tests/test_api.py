@@ -1992,3 +1992,49 @@ async def test_wbe710_rejects_stale_or_unverified_changes(coordinator, case):
     ):
         await profiles.change(client, "SSID4", "Test", True)
     assert client.async_enable_ssid.await_count == int(case == "timeout")
+
+
+async def test_wbe710_scheduled_ssid_returns_after_startup(coordinator):
+    """An overnight restart must not strand a switch after the morning schedule."""
+    from custom_components.netgear_wax.switch import async_setup_entry as setup_switches
+
+    entry = Mock(entry_id="scheduled")
+    coordinator.hass.data[DOMAIN] = {entry.entry_id: coordinator}
+    coordinator._state = DeviceState(
+        model="WBE710", mac_address="mac", serial_number="serial"
+    )
+    coordinator.disabled_profiles = Mock()
+    coordinator._ssids = []
+    entities = []
+    await setup_switches(coordinator.hass, entry, entities.extend)
+    unsubscribe = entry.async_on_unload.call_args.args[0]
+    initial = len(entities)
+    radios = [
+        coordinator.client.load_wlan(
+            "SSID5", band, {"vap4": {"ssid": "Scheduled", "vapProfileStatus": 1}}
+        )[0]
+        for band in ("wlan1", "wlan2")
+    ]
+    coordinator._ssids = radios
+    coordinator.last_update_success = False
+    coordinator.async_update_listeners()
+    assert len(entities) == initial
+    coordinator.last_update_success = True
+    coordinator.async_update_listeners()
+    assert len(entities) == initial + 1
+    switch = entities[-1]
+    assert switch.unique_id == f"{coordinator.get_mac()}_SSID5"
+    assert switch.is_on
+    coordinator._ssids = []
+    coordinator.async_update_listeners()
+    assert not switch.is_on
+    coordinator._ssids = radios
+    coordinator.async_update_listeners()
+    assert switch.is_on
+    assert len(entities) == initial + 1
+    unsubscribe()
+    coordinator._ssids = coordinator.client.load_wlan(
+        "SSID6", "wlan1", {"vap5": {"ssid": "Another", "vapProfileStatus": 1}}
+    )
+    coordinator.async_update_listeners()
+    assert len(entities) == initial + 1

@@ -8,7 +8,7 @@ Supports turning on WI-FI SSIDs. This is particular useful if you want to automa
 
 On firmware 15.0.0.18 and 15.1.0.6, the access point can omit disabled networks from its list. Use the Home Assistant switch to turn a network off. The integration remembers the network name and radio identifiers locally so you can turn it back on after a restart. It does not save wireless passwords. It verifies the change against the access point and discards saved mappings when it sees a conflicting profile.
 
-If a network was already missing before this update or was disabled outside Home Assistant, enable it on the access point and reload the integration first. A deleted profile and a hidden disabled profile can look identical. After manually deleting a network, remove any automations that could turn its old switch back on.
+If an access point schedule hides a network during Home Assistant startup, its switch returns automatically on a successful poll after the network becomes visible. For a network disabled outside Home Assistant, enable it on the access point or wait for its schedule. A deleted profile and a hidden disabled profile can look identical. After manually deleting a network, remove any automations that could turn its old switch back on.
 
 ## Installation
 
